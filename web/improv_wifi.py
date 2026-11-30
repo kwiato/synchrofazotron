@@ -404,12 +404,17 @@ def _hci_cmd(ogf, ocf, *data_bytes):
 
 def hci_adv_enable():
     """Program + enable legacy connectable advertising with the Improv UUID."""
-    # AD: Flags(LE General Disc + BR/EDR not supported) + complete 128-bit UUID
-    ad = bytes([0x02, 0x01, 0x06, 0x11, 0x07]) + _le_uuid_bytes(IMPROV_SVC_UUID)
+    # AD: Flags + complete 128-bit UUID. Flags 0x1A = LE General Discoverable
+    # + simultaneous LE and BR/EDR (controller and host). NOT "BR/EDR not
+    # supported" (0x06): this advert goes out from the same public address as
+    # the A2DP sink, and a phone that caches the address as LE-only then tries
+    # LE when the user pairs the speaker — the audio connection never comes up.
+    ad = bytes([0x02, 0x01, 0x1A, 0x11, 0x07]) + _le_uuid_bytes(IMPROV_SVC_UUID)
     siglen = len(ad)
     data = " ".join(f"{b:02x}" for b in ad.ljust(31, b"\x00")).split()
-    # LE Set Advertising Parameters: ADV_IND, ~100 ms, all channels
-    _hci_cmd("0x08", "0x0006", "A0", "00", "A0", "00", "00", "00", "00",
+    # LE Set Advertising Parameters: ADV_IND, 250 ms (0x0190 * 0.625 ms), all
+    # channels. Not faster: the radio is shared with A2DP audio and Wi-Fi.
+    _hci_cmd("0x08", "0x0006", "90", "01", "90", "01", "00", "00", "00",
              "00", "00", "00", "00", "00", "00", "07", "00")
     # LE Set Advertising Data: significant length + 31 data bytes
     _hci_cmd("0x08", "0x0008", f"{siglen:02x}", *data)
