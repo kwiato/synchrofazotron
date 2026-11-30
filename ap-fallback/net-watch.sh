@@ -44,6 +44,11 @@ ap_up() {
     # shared radio cannot, so the panel serves this file instead (see
     # _wifi_scan_networks in the panel).
     curl -sf -m 30 "http://127.0.0.1:$PANEL_PORT/api/wifi/scan" -o "$SCAN_CACHE" || true
+    # Marker BEFORE the interface is touched: ap_down only restores normal
+    # Wi-Fi (ifup) when it exists. Set after hostapd, a failed hostapd start
+    # left the interface down with nothing to bring it back — no Wi-Fi until
+    # a power cycle, even with the router back.
+    touch "$MARKER"
     ifdown "$IFACE" 2>/dev/null || true
     pkill -f "wpa_supplicant.*$IFACE" 2>/dev/null || true
     ip addr flush dev "$IFACE" 2>/dev/null || true
@@ -59,7 +64,6 @@ ap_up() {
     # Captive portal: any http:// address the phone probes lands on the panel.
     iptables -t nat -A PREROUTING -i "$IFACE" -p tcp --dport 80 \
         -j REDIRECT --to-port "$PANEL_PORT" 2>/dev/null || true
-    touch "$MARKER"
     # HDMI screen: instructions + Wi-Fi QR. hdmi-watch keeps the visualizer
     # off while the marker exists, so the screen stays up.
     "$DIR/setup-screen.sh" show 2>/dev/null || true
@@ -93,10 +97,12 @@ if [[ "${1:-}" == cleanup ]]; then
 fi
 
 ap_cycle() {
-    ap_up || return 0
+    # snapshot the db before the AP comes up: credentials saved (e.g. over
+    # BLE) while ap_up runs must count as a change too
     local started db0
-    started=$(date +%s)
     db0=$(db_mtime)
+    ap_up || return 0
+    started=$(date +%s)
     while :; do
         sleep 5
         if [[ "$(db_mtime)" != "$db0" ]]; then
@@ -121,6 +127,14 @@ ap_cycle() {
     done
     echo "Still no Wi-Fi after the retry window (the main loop will re-enter AP mode)"
 }
+
+# Without `iw` connected() can never succeed: the watcher would decide Wi-Fi
+# is down and tear a perfectly working connection apart every cycle.
+if ! command -v iw >/dev/null 2>&1; then
+    echo "iw not installed — cannot tell whether Wi-Fi is up; AP fallback disabled"
+    trap - EXIT
+    exec sleep infinity
+fi
 
 down=0
 while :; do
