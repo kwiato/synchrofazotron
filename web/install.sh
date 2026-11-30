@@ -43,16 +43,37 @@ echo "==> Bluetooth device class: Audio/Loudspeaker (0x240414)"
 # does nothing while a JBL right next to it connects fine. 0x240414 = service
 # Audio+Rendering, major A/V, minor Loudspeaker — i.e. a proper BT speaker.
 # Devices paired BEFORE the change cache the old class: unpair + pair again.
+#
+# JustWorksRepairing = always: a device that "forgot" the Pi and pairs again
+# is accepted. BlueZ's default (never) rejects it while the Pi still holds the
+# old key, so re-pairing fails until the entry is removed on the Pi too.
+# FastConnectable = true: the adapter listens for connections more often, so
+# paired devices connect faster and more reliably (costs a little power).
 BT_MAIN=/etc/bluetooth/main.conf
-if [[ ! -f $BT_MAIN ]]; then
-  printf '[General]\nClass = 0x240414\n' > "$BT_MAIN"
-  systemctl restart bluetooth 2>/dev/null || true
-elif ! grep -qE '^Class *= *0x240414' "$BT_MAIN"; then
-  if grep -qE '^#? *Class *=' "$BT_MAIN"; then
-    sed -i -E 's|^#? *Class *=.*|Class = 0x240414|' "$BT_MAIN"
+BT_CHANGED=0
+# set_bt_general KEY VALUE — set KEY in the [General] section of main.conf
+set_bt_general() {
+  local key=$1 val=$2
+  [[ $(grep -cE "^$key *=" "$BT_MAIN") == 1 ]] \
+    && grep -qE "^$key *= *$val *\$" "$BT_MAIN" && return 0
+  # drop every active line for the key (a later duplicate would win in BlueZ),
+  # then write it once: over the stock commented line, or right after [General]
+  sed -i -E "/^$key *=/d" "$BT_MAIN"
+  if grep -qE "^# *$key *=" "$BT_MAIN"; then
+    sed -i -E "0,/^# *$key *=.*/s||$key = $val|" "$BT_MAIN"
   else
-    sed -i -E 's|^\[General\]|[General]\nClass = 0x240414|' "$BT_MAIN"
+    sed -i -E "0,/^\[General\]/s||[General]\n$key = $val|" "$BT_MAIN"
   fi
+  BT_CHANGED=1
+}
+if [[ ! -f $BT_MAIN ]] || ! grep -q '^\[General\]' "$BT_MAIN"; then
+  # leading newline: the file may not end with one
+  printf '\n[General]\n' >> "$BT_MAIN"
+fi
+set_bt_general Class 0x240414
+set_bt_general JustWorksRepairing always
+set_bt_general FastConnectable true
+if [[ $BT_CHANGED == 1 ]]; then
   # bt-agent (Requires=bluetooth) stops with this restart — it is restarted
   # further down once the services are all in place.
   systemctl restart bluetooth 2>/dev/null || true

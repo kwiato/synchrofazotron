@@ -36,11 +36,53 @@ set -euo pipefail
 REPO="${PISTREAM_REPO:-kwiato/synchrofazotron}"
 BRANCH="${PISTREAM_BRANCH:-main}"
 RAW="https://raw.githubusercontent.com/$REPO/$BRANCH"
-AUDIO="${PISTREAM_AUDIO:-dac}"
-DAC_OVERLAY="${PISTREAM_DAC_OVERLAY:-allo-boss-dac-pcm512x-audio}"
 
 [[ $EUID -eq 0 ]] || { echo "Run as root: sudo bash setup.sh"; exit 1; }
 [[ -d /boot/dietpi ]] || { echo "This script targets DietPi (missing /boot/dietpi)."; exit 1; }
+
+# Install-time choices are remembered. A re-run — and the panel's "Update"
+# button, which runs this script with no environment at all — must keep the
+# device as it was set up; before this file existed an update silently put an
+# HDMI or HiFiBerry box back on the default DAC (no sound after the reboot)
+# and installed Tailscale / the setup AP on devices that had opted out.
+# Order: environment variable > saved choice > what the device already has >
+# built-in default.
+CHOICES=/etc/synchrofazotron.conf
+saved() {  # saved <KEY> — value from $CHOICES, or nothing
+  [[ -f $CHOICES ]] || return 0
+  sed -n -E "s|^$1=([A-Za-z0-9._-]*)\$|\1|p" "$CHOICES" | tail -n1
+}
+detect_audio() {  # device set up before $CHOICES existed: read it off config.txt
+  local cfg=/boot/firmware/config.txt
+  [[ -f $cfg ]] || cfg=/boot/config.txt
+  if grep -qE '^dtoverlay=(hifiberry|allo-)' "$cfg" 2>/dev/null; then
+    echo dac
+  elif [[ -f /etc/modules-load.d/hdmi-audio.conf ]]; then
+    echo hdmi
+  fi
+  return 0
+}
+detect_overlay() {
+  local cfg=/boot/firmware/config.txt
+  [[ -f $cfg ]] || cfg=/boot/config.txt
+  sed -n -E 's#^dtoverlay=((hifiberry|allo-)[A-Za-z0-9_-]*).*#\1#p' "$cfg" 2>/dev/null | head -n1
+}
+AUDIO="${PISTREAM_AUDIO:-$(saved PISTREAM_AUDIO)}"
+AUDIO="${AUDIO:-$(detect_audio)}"
+AUDIO="${AUDIO:-dac}"
+DAC_OVERLAY="${PISTREAM_DAC_OVERLAY:-$(saved PISTREAM_DAC_OVERLAY)}"
+DAC_OVERLAY="${DAC_OVERLAY:-$(detect_overlay)}"
+DAC_OVERLAY="${DAC_OVERLAY:-allo-boss-dac-pcm512x-audio}"
+WANT_TAILSCALE="${PISTREAM_TAILSCALE:-$(saved PISTREAM_TAILSCALE)}"
+WANT_TAILSCALE="${WANT_TAILSCALE:-1}"
+WANT_AP="${PISTREAM_AP_FALLBACK:-$(saved PISTREAM_AP_FALLBACK)}"
+WANT_AP="${WANT_AP:-1}"
+case $AUDIO in dac|hdmi) ;; *)
+  echo "Unknown PISTREAM_AUDIO='$AUDIO' (expected dac or hdmi)"; exit 1 ;;
+esac
+printf 'PISTREAM_AUDIO=%s\nPISTREAM_DAC_OVERLAY=%s\nPISTREAM_TAILSCALE=%s\nPISTREAM_AP_FALLBACK=%s\n' \
+  "$AUDIO" "$DAC_OVERLAY" "$WANT_TAILSCALE" "$WANT_AP" > "$CHOICES"
+
 export DEBIAN_FRONTEND=noninteractive
 export G_INTERACTIVE=0   # tell DietPi scripts to never prompt
 
@@ -180,6 +222,11 @@ fi
 
 REBOOT_NEEDED=0
 
+# Refresh the package lists once. On a device set up months ago the cached
+# lists point at package versions the mirrors no longer carry, and the first
+# `apt-get install` of an update run would fail with 404.
+run -w "apt-get update" apt-get update || warn "apt-get update failed — continuing with the cached package lists"
+
 # Visualizer: env var wins; otherwise ask up front (so the answer is given
 # before the long installs start), defaulting to "no" without a keyboard.
 # An already-installed visualizer is just updated, no question asked.
@@ -297,7 +344,10 @@ step 3/10 "Players via dietpi-software (LMS, Squeezelite, Shairport, Avahi)"
 # DietPi software IDs: 35 = Lyrion Music Server, 36 = Squeezelite,
 #                      37 = Shairport Sync,      152 = Avahi-Daemon
 IDS=()
-systemctl list-unit-files 2>/dev/null | grep -qE '^(lyrionmusicserver|logitechmediaserver)' || IDS+=(35)
+# (systemctl cat, not `list-unit-files | grep -q`: under pipefail grep quitting
+# at the first match can SIGPIPE systemctl and report "not installed")
+systemctl cat lyrionmusicserver.service >/dev/null 2>&1 \
+  || systemctl cat logitechmediaserver.service >/dev/null 2>&1 || IDS+=(35)
 command -v squeezelite    >/dev/null 2>&1 || IDS+=(36)
 command -v shairport-sync >/dev/null 2>&1 || IDS+=(37)
 command -v avahi-daemon   >/dev/null 2>&1 || IDS+=(152)
@@ -334,8 +384,11 @@ lms_install_plugins() {  # $INSTALL_PLUGINS = names — POST like the settings p
   local _ P PENDING RAND DATA
   # the page guards saveSettings with a per-boot token rendered into the form
   # ("rand") — a POST without it is silently ignored
+  # (|| true + the check below: under `set -e -o pipefail` a slow or changed
+  # page would otherwise kill the whole installer here, on every re-run)
   RAND=$(curl -sf -m 90 http://127.0.0.1:9000/settings/server/plugins.html \
-    | grep -oE 'name="rand"[^>]*value="[0-9a-f]+"' | grep -oE '[0-9a-f]{16,}' | head -1)
+    | grep -oE 'name="rand"[^>]*value="[0-9a-f]+"' | grep -oE '[0-9a-f]{16,}' | head -1) || true
+  [[ -n $RAND ]] || { echo "no form token on the LMS plugins page"; return 1; }
   DATA="rand=${RAND}&saveSettings=1"
   # install:<name> marks the plugin as extension-managed; the bare <name>=1
   # carries the desired state (absent would mean "uninstall")
@@ -350,7 +403,8 @@ lms_install_plugins() {  # $INSTALL_PLUGINS = names — POST like the settings p
     [[ $PENDING == 0 ]] && return 0
     sleep 2
   done
-  return 0
+  echo "plugins still not downloaded after 60 s: $INSTALL_PLUGINS"
+  return 1
 }
 
 if run -w "waiting for LMS on :9000 (up to 3 min)" lms_wait; then
@@ -372,8 +426,12 @@ if run -w "waiting for LMS on :9000 (up to 3 min)" lms_wait; then
     [[ -z "$(lms_plugin_state "$P")" ]] && INSTALL_PLUGINS+="$P "
   done
   if [[ -n $INSTALL_PLUGINS ]]; then
-    run "plugins: Material Skin + TIDAL local" lms_install_plugins
-    LMS_RESTART=1
+    # optional extras — never worth aborting the rest of the setup for
+    if run -w "plugins: Material Skin + TIDAL local" lms_install_plugins; then
+      LMS_RESTART=1
+    else
+      warn "LMS plugins not installed — add them later: http://$(hostname):9000 → Settings → Manage Plugins"
+    fi
   else
     ok "plugins already installed (Material Skin, TIDAL local)"
   fi
@@ -401,11 +459,55 @@ if ! dpkg -s bluez >/dev/null 2>&1 || ! systemctl cat bluetooth.service >/dev/nu
 else
   ok "adapter already enabled (bluez installed)"
 fi
+# Controller firmware patch (.hcd). Without bluez-firmware the kernel logs
+# "BCM: firmware Patch file not found" and the Pi's Broadcom/Synaptics chip
+# runs its bare ROM firmware: placeholder address AA:AA:AA:AA:AA:AA and flaky
+# connections. bluez alone does not pull it in, so check for it separately.
+# Installing it changes the adapter address on the next boot — devices paired
+# before that must be paired again.
+# (dpkg-query status, not `dpkg -s`: the latter also succeeds for a package
+# that was removed but not purged.)
+if grep -qi 'raspberry pi' /proc/device-tree/model 2>/dev/null \
+   && ! dpkg-query -W -f='${Status}' bluez-firmware 2>/dev/null \
+        | grep -q 'install ok installed'; then
+  if run -w "install bluez-firmware (Bluetooth controller patch)" \
+       apt-get install -y bluez-firmware; then
+    warn "Bluetooth adapter address changes after the reboot — pair devices again"
+    REBOOT_NEEDED=1
+  else
+    warn "bluez-firmware not installed — Bluetooth may be unreliable (see $LOG)"
+  fi
+fi
 if ! dpkg -s bluez-alsa-utils >/dev/null 2>&1; then
   run "install bluez-alsa-utils" apt-get install -y bluez-alsa-utils
 fi
+# A2DP sink only. The packaged unit also enables a2dp-source, so the Pi
+# announces itself as an audio SOURCE too; devices that are both source and
+# sink (laptops, TVs) can then pick the wrong direction — connected, no sound.
+# The daemon binary is taken from the packaged unit: newer bluez-alsa releases
+# call it bluealsad, and a wrong path here would leave Bluetooth audio dead.
+BA_SVC_OVR=/etc/systemd/system/bluealsa.service.d/override.conf
+BA_BIN="$(sed -n -E 's|^ExecStart=-?(/[^ ]+).*|\1|p' \
+  /usr/lib/systemd/system/bluealsa.service /lib/systemd/system/bluealsa.service \
+  2>/dev/null | head -n1)"
+if [[ -n $BA_BIN && -x $BA_BIN ]]; then
+  BA_EXEC="ExecStart=$BA_BIN -S -p a2dp-sink"
+  if ! grep -qxF "$BA_EXEC" "$BA_SVC_OVR" 2>/dev/null; then
+    install -d "$(dirname "$BA_SVC_OVR")"
+    printf '[Service]\nExecStart=\n%s\n' "$BA_EXEC" > "$BA_SVC_OVR"
+    systemctl daemon-reload
+    systemctl try-restart bluealsa.service 2>/dev/null || true
+    ok "bluealsa: A2DP sink only ($BA_SVC_OVR)"
+  fi
+else
+  warn "bluealsa daemon not found in the packaged unit — left at its defaults"
+fi
 systemctl enable --now bluealsa.service bluealsa-aplay.service 2>/dev/null || true
-ok "A2DP sink enabled (bluez-alsa)"
+if systemctl is-active --quiet bluealsa.service; then
+  ok "A2DP sink enabled (bluez-alsa)"
+else
+  warn "bluealsa.service is not running — check: journalctl -u bluealsa"
+fi
 
 # --------------------------------------------------------------------------
 step 6/10 "Pointing players at the audio output ($OUT_PCM)"
@@ -564,7 +666,7 @@ ts_install() {  # to a file first — `| sh </dev/null` starves sh of the script
   rm -f "$f"
   return "$rc"
 }
-if [[ "${PISTREAM_TAILSCALE:-1}" == "1" ]]; then
+if [[ $WANT_TAILSCALE == 1 ]]; then
   if command -v tailscale >/dev/null 2>&1; then
     ok "already installed"
   else
@@ -577,7 +679,7 @@ fi
 # --------------------------------------------------------------------------
 step 9/10 "Setup-AP fallback (captive portal when Wi-Fi is down)"
 # --------------------------------------------------------------------------
-if [[ "${PISTREAM_AP_FALLBACK:-1}" == "1" ]]; then
+if [[ $WANT_AP == 1 ]]; then
   if [[ $LOCAL == 1 ]]; then
     run "ap-fallback/install.sh" bash "$SRC_DIR/ap-fallback/install.sh"
   else
