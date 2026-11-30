@@ -197,8 +197,7 @@ Install with `PISTREAM_VISUALIZER=1` during setup, or later with
   the upstream version (any edit of that file rebuilds from upstream HEAD);
   pin the CI actions to commits; check the `pistream` sample rate with the
   visualizer running; page-flip handling in `viz-glsl.c`; the 10-minute
-  window of the setup AP; in the native app — refresh of the Bluetooth list,
-  empty cards after a failed request, polling in the background.
+  window of the setup AP.
 
 ## Credits
 

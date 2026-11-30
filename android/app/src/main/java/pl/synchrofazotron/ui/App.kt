@@ -20,7 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import pl.synchrofazotron.MainActivity
@@ -65,12 +69,16 @@ fun App() {
     DisposableEffect(detector) { onDispose { detector.close() } }
     var setupMode by remember { mutableStateOf(false) }
     var setupDismissed by remember { mutableStateOf(false) }
-    LaunchedEffect(detector) {
-        while (true) {
-            val found = detector.probe()
-            if (!found) setupDismissed = false // next AP encounter surfaces again
-            setupMode = found
-            delay(3_000)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(detector, lifecycleOwner) {
+        // only while the app is on screen — no probing from the background
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val found = detector.probe()
+                if (!found) setupDismissed = false // next AP encounter surfaces again
+                setupMode = found
+                delay(3_000)
+            }
         }
     }
     if (setupMode && !setupDismissed) {
@@ -81,6 +89,7 @@ fun App() {
             detector.bindToWifi()
             onDispose { detector.unbind(); session.close() }
         }
+        PollWhileVisible(session)
         SetupWifiScreen(session = session, onDismiss = { setupDismissed = true })
         return
     }
@@ -104,6 +113,7 @@ fun App() {
             }
             val session = remember(url) { PanelSession(url) }
             DisposableEffect(session) { onDispose { session.close() } }
+            PollWhileVisible(session)
 
             val activity = context as? MainActivity
             DisposableEffect(session, activity) {
@@ -157,5 +167,22 @@ fun App() {
                 }
             }
         }
+    }
+}
+
+/** Stops the session's status poll while the app is in the background. */
+@Composable
+private fun PollWhileVisible(session: PanelSession) {
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(session, owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> session.setActive(true)
+                Lifecycle.Event.ON_STOP -> session.setActive(false)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
 }

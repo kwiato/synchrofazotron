@@ -47,6 +47,8 @@ import kotlinx.coroutines.launch
 import pl.synchrofazotron.R
 import pl.synchrofazotron.core.PanelSession
 import pl.synchrofazotron.core.net.VizState
+import pl.synchrofazotron.ui.settings.RemotePlaceholder
+import pl.synchrofazotron.ui.settings.rememberRemote
 import pl.synchrofazotron.ui.components.Eq
 import pl.synchrofazotron.ui.components.SegTabs
 import pl.synchrofazotron.ui.components.primarySource
@@ -170,14 +172,13 @@ private fun NowTab(session: PanelSession) {
 @Composable
 private fun VizTab(session: PanelSession, onOpenStudio: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var viz by remember { mutableStateOf<VizState?>(null) }
-    suspend fun reload() { viz = session.fetchViz() }
-    LaunchedEffect(session) { reload() }
+    val remote = rememberRemote(session) { session.fetchViz() }
+    suspend fun reload() = remote.reload()
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
-        val v = viz
+        val v = remote.value
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Row(
@@ -193,7 +194,7 @@ private fun VizTab(session: PanelSession, onOpenStudio: () -> Unit) {
                     }
                 }
                 when {
-                    v == null -> Text("…", modifier = Modifier.padding(top = 12.dp))
+                    v == null -> Column(Modifier.padding(top = 12.dp)) { RemotePlaceholder(remote) }
                     !v.installed -> Text(stringResource(R.string.viz_not_installed),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

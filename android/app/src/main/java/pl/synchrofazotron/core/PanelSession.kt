@@ -51,8 +51,25 @@ class PanelSession(
         noticeJob = scope.launch { delay(3500); _notice.value = null }
     }
 
+    private var pollJob: Job? = null
+
     init {
-        scope.launch { pollLoop() }
+        setActive(true)
+    }
+
+    /**
+     * The status poll runs only while the app is on screen: in the background
+     * it kept the phone's radio and the Pi busy every 3 s for nobody. Turning
+     * it back on polls at once, so the screen is fresh when it reappears.
+     */
+    @Synchronized
+    fun setActive(on: Boolean) {
+        if (on) {
+            if (pollJob?.isActive != true) pollJob = scope.launch { pollLoop() }
+        } else {
+            pollJob?.cancel()
+            pollJob = null
+        }
     }
 
     private suspend fun pollLoop() {

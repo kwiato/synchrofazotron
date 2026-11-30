@@ -81,6 +81,8 @@
     <string name="refresh">Odśwież</string>
     <string name="save">Zapisz</string>
     <string name="cancel">Anuluj</string>
+    <string name="load_failed">Urządzenie nie odpowiedziało.</string>
+    <string name="retry">Spróbuj ponownie</string>
 
     <!-- Ping (device card) -->
     <string name="ping">Ping</string>

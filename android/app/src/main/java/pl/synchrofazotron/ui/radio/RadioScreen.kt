@@ -75,16 +75,19 @@ private fun BrowseTab(session: PanelSession) {
     val scope = rememberCoroutineScope()
     val stack = remember { mutableStateListOf<LmsList>() }
     var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (stack.isEmpty()) {
-            loading = true
-            session.lmsRadio()?.let { stack.add(it) }
-            loading = false
-        }
+    suspend fun loadRoot() {
+        loading = true
+        val root = session.lmsRadio()
+        failed = root == null
+        if (root != null && stack.isEmpty()) stack.add(root)
+        loading = false
     }
+    LaunchedEffect(Unit) { if (stack.isEmpty()) loadRoot() }
 
     val current = stack.lastOrNull()
+    val loadFailedText = stringResource(R.string.load_failed)
     Column {
         if (stack.size > 1) {
             TextButton(onClick = { stack.removeAt(stack.lastIndex) }) {
@@ -95,11 +98,14 @@ private fun BrowseTab(session: PanelSession) {
         ItemList(
             items = current?.items.orEmpty(),
             loading = loading,
+            failed = failed,
+            onRetry = { scope.launch { loadRoot() } },
             onOpen = { item ->
                 scope.launch {
                     loading = true
                     val verb = item.verb.ifBlank { current?.verb ?: "" }
-                    session.lmsRadioBrowse(verb, item.itemId)?.let { stack.add(it) }
+                    val next = session.lmsRadioBrowse(verb, item.itemId)
+                    if (next != null) stack.add(next) else session.postNotice(loadFailedText)
                     loading = false
                 }
             },
@@ -117,10 +123,17 @@ private fun SearchTab(session: PanelSession) {
     var q by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<LmsList?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
 
     fun run() {
         if (q.isBlank()) return
-        scope.launch { loading = true; result = session.lmsRadioSearch(q.trim()); loading = false }
+        scope.launch {
+            loading = true
+            val r = session.lmsRadioSearch(q.trim())
+            failed = r == null
+            if (r != null) result = r
+            loading = false
+        }
     }
 
     Column {
@@ -136,6 +149,8 @@ private fun SearchTab(session: PanelSession) {
         ItemList(
             items = result?.items.orEmpty(),
             loading = loading,
+            failed = failed,
+            onRetry = { run() },
             onOpen = { }, // search results are flat
             onPlay = { item ->
                 scope.launch { session.lmsRadioPlay(item.verb.ifBlank { result?.verb ?: "search" }, item.itemId) }
@@ -150,14 +165,25 @@ private fun FavoritesTab(session: PanelSession) {
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<LmsList?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
 
-    suspend fun reload() { loading = true; list = session.lmsFavorites(); loading = false }
+    // a failed load keeps the list that was on screen
+    suspend fun load(itemId: String = "") {
+        loading = true
+        val r = session.lmsFavorites(itemId)
+        failed = r == null
+        if (r != null) list = r
+        loading = false
+    }
+    suspend fun reload() = load()
     LaunchedEffect(Unit) { reload() }
 
     ItemList(
         items = list?.items.orEmpty(),
         loading = loading,
-        onOpen = { item -> scope.launch { loading = true; list = session.lmsFavorites(item.itemId.ifBlank { item.id }); loading = false } },
+        failed = failed,
+        onRetry = { scope.launch { reload() } },
+        onOpen = { item -> scope.launch { load(item.itemId.ifBlank { item.id }) } },
         onPlay = { item -> scope.launch { session.lmsFavPlay(item.id.ifBlank { item.itemId }, item.url, item.title) } },
         onRemove = { item -> scope.launch { session.lmsFavRemove(item.id.ifBlank { item.itemId }); reload() } },
     )
@@ -171,10 +197,24 @@ private fun ItemList(
     onPlay: (LmsItem) -> Unit,
     onFav: ((LmsItem) -> Unit)? = null,
     onRemove: ((LmsItem) -> Unit)? = null,
+    failed: Boolean = false,
+    onRetry: () -> Unit = {},
 ) {
     if (loading && items.isEmpty()) {
         Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.Center) {
             CircularProgressIndicator()
+        }
+        return
+    }
+    if (failed && items.isEmpty()) {
+        // "no stations" would be a lie here — the device did not answer
+        Column(Modifier.padding(24.dp)) {
+            Text(
+                stringResource(R.string.load_failed),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
         }
         return
     }

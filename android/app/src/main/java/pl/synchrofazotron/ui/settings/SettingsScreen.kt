@@ -67,7 +67,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import pl.synchrofazotron.R
@@ -164,6 +167,58 @@ private fun SectionCard(icon: ImageVector, title: String, content: @Composable (
     }
 }
 
+/**
+ * One card's data from the device. A failed refresh keeps the last good value
+ * and raises [failed] — a card must not show "nothing saved" / "not installed"
+ * when in truth the device did not answer.
+ */
+internal class Remote<T>(private val fetch: suspend () -> T?) {
+    var value by mutableStateOf<T?>(null)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+
+    suspend fun reload() {
+        val r = fetch()
+        if (r != null) value = r
+        failed = r == null
+    }
+}
+
+/** Loads on entry, again when the connection comes back, and when [refreshKey] changes. */
+@Composable
+internal fun <T> rememberRemote(
+    session: PanelSession,
+    refreshKey: Any? = null,
+    fetch: suspend () -> T?,
+): Remote<T> {
+    val remote = remember(session) { Remote(fetch) }
+    val reconnecting by session.reconnecting.collectAsStateWithLifecycle()
+    LaunchedEffect(remote, reconnecting, refreshKey) { remote.reload() }
+    return remote
+}
+
+/** Card body while there is nothing to show: a spinner, or the error with a retry. */
+@Composable
+internal fun RemotePlaceholder(remote: Remote<*>) {
+    val scope = rememberCoroutineScope()
+    if (!remote.failed) {
+        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+        return
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(R.string.load_failed),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = { scope.launch { remote.reload() } }) {
+            Text(stringResource(R.string.retry))
+        }
+    }
+}
+
 @Composable
 private fun CardNote(text: String) {
     Text(
@@ -177,7 +232,8 @@ private fun CardNote(text: String) {
 @Composable
 internal fun WifiCard(session: PanelSession) {
     val scope = rememberCoroutineScope()
-    var info by remember { mutableStateOf<WifiInfo?>(null) }
+    val wifi = rememberRemote(session) { session.fetchWifi() }
+    val info = wifi.value
     var ssid by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -187,11 +243,11 @@ internal fun WifiCard(session: PanelSession) {
     var switching by remember { mutableStateOf(false) }
     var lost by remember { mutableStateOf(false) }
 
-    suspend fun reload() { info = session.fetchWifi() }
-    LaunchedEffect(session) { reload() }
+    suspend fun reload() = wifi.reload()
 
     SectionCard(Icons.Filled.Wifi, stringResource(R.string.wifi_head)) {
         CardNote(stringResource(R.string.note_wifi))
+        if (info == null) { RemotePlaceholder(wifi); return@SectionCard }
         val cur = info?.current
         Text(
             text = if (cur != null && cur.ssid.isNotBlank())
@@ -343,11 +399,24 @@ internal fun WifiCard(session: PanelSession) {
 private fun BluetoothCard(session: PanelSession) {
     val scope = rememberCoroutineScope()
     val status by session.status.collectAsStateWithLifecycle()
-    var bt by remember { mutableStateOf<BtInfo?>(null) }
+    // The list follows the device: reloaded when a device connects or drops,
+    // and every 3 s while pairing is open, so a phone that has just paired
+    // shows up without leaving the screen.
+    val pairing = (status?.pairSecondsLeft ?: 0) > 0
+    val remote = rememberRemote(session, refreshKey = status?.connected?.map { it.mac }) { session.fetchBt() }
+    val bt = remote.value
     var busyMac by remember { mutableStateOf<String?>(null) }
 
-    suspend fun reload() { bt = session.fetchBt() }
-    LaunchedEffect(session) { reload() }
+    suspend fun reload() = remote.reload()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(remote, pairing, lifecycleOwner) {
+        if (!pairing) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { delay(3_000); reload() }
+        }
+    }
+    // the window has just closed: one more look at the final state
+    LaunchedEffect(remote, pairing) { if (!pairing && remote.value != null) reload() }
 
     SectionCard(Icons.Filled.Bluetooth, stringResource(R.string.bt_head)) {
         CardNote(stringResource(R.string.note_bt))
@@ -369,7 +438,9 @@ private fun BluetoothCard(session: PanelSession) {
         }
 
         val paired = bt?.paired.orEmpty()
-        if (paired.isEmpty()) {
+        if (bt == null) {
+            Column(Modifier.padding(top = 12.dp)) { RemotePlaceholder(remote) }
+        } else if (paired.isEmpty()) {
             Text(
                 stringResource(R.string.bt_none),
                 style = MaterialTheme.typography.bodySmall,
@@ -430,22 +501,18 @@ private fun openUrl(context: Context, url: String) {
 private fun TidalCard(session: PanelSession) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tidal by remember { mutableStateOf<TidalState?>(null) }
+    val remote = rememberRemote(session) { session.tidal() }
     var busy by remember { mutableStateOf(false) }
     var authCode by remember { mutableStateOf<String?>(null) }
     var authLink by remember { mutableStateOf<String?>(null) }
     var awaiting by remember { mutableStateOf(false) }
 
-    suspend fun reload() { tidal = session.tidal() }
-    LaunchedEffect(session) { reload() }
+    suspend fun reload() = remote.reload()
 
     SectionCard(Icons.Filled.LibraryMusic, stringResource(R.string.tidal_head)) {
         CardNote(stringResource(R.string.note_tidal))
-        val t = tidal
-        if (t == null) {
-            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-            return@SectionCard
-        }
+        val t = remote.value
+        if (t == null) { RemotePlaceholder(remote); return@SectionCard }
         val enabled = t.pluginState == "enabled" || t.available
 
         if (!enabled) {
@@ -455,7 +522,7 @@ private fun TidalCard(session: PanelSession) {
                     Text(stringResource(R.string.tidal_installing))
                 }
                 LaunchedEffect(Unit) {
-                    while (true) { delay(4_000); reload(); if (tidal?.pluginState == "enabled") break }
+                    while (true) { delay(4_000); reload(); if (remote.value?.pluginState == "enabled") break }
                 }
             } else {
                 Button(
@@ -535,13 +602,14 @@ private fun TidalCard(session: PanelSession) {
 @Composable
 private fun AudioCard(session: PanelSession) {
     val scope = rememberCoroutineScope()
-    var audio by remember { mutableStateOf<AudioState?>(null) }
+    val remote = rememberRemote(session) { session.fetchAudio() }
+    val audio = remote.value
     var busy by remember { mutableStateOf(false) }
-    suspend fun reload() { audio = session.fetchAudio() }
-    LaunchedEffect(session) { reload() }
+    suspend fun reload() = remote.reload()
 
     SectionCard(Icons.Filled.Speaker, stringResource(R.string.audio_head)) {
         CardNote(stringResource(R.string.note_audio))
+        if (audio == null) { RemotePlaceholder(remote); return@SectionCard }
         val out = audio?.output ?: ""
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutputButton(stringResource(R.string.audio_dac), out == "dac", busy) {
@@ -805,13 +873,14 @@ private fun DeviceCard(session: PanelSession, onChangeDevice: () -> Unit) {
 @Composable
 private fun TailscaleCard(session: PanelSession) {
     val scope = rememberCoroutineScope()
-    var ts by remember { mutableStateOf<TailscaleState?>(null) }
+    val remote = rememberRemote(session) { session.fetchTailscale() }
+    val ts = remote.value
     var busy by remember { mutableStateOf(false) }
-    suspend fun reload() { ts = session.fetchTailscale() }
-    LaunchedEffect(session) { reload() }
+    suspend fun reload() = remote.reload()
 
     SectionCard(Icons.Filled.Link, stringResource(R.string.tailscale_head)) {
         CardNote(stringResource(R.string.note_tailscale))
+        if (ts == null) { RemotePlaceholder(remote); return@SectionCard }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 val ip = ts?.ip.orEmpty()
@@ -911,13 +980,13 @@ private fun UpdateCard(session: PanelSession) {
 @Composable
 private fun VizCard(session: PanelSession, onOpenStudio: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var viz by remember { mutableStateOf<VizState?>(null) }
-    suspend fun reload() { viz = session.fetchViz() }
-    LaunchedEffect(session) { reload() }
+    val remote = rememberRemote(session) { session.fetchViz() }
+    suspend fun reload() = remote.reload()
 
     SectionCard(Icons.Filled.GraphicEq, stringResource(R.string.viz_head)) {
-        val v = viz
-        if (v == null || !v.installed) {
+        val v = remote.value
+        if (v == null) { RemotePlaceholder(remote); return@SectionCard }
+        if (!v.installed) {
             Text(
                 stringResource(R.string.viz_not_installed),
                 style = MaterialTheme.typography.bodySmall,
