@@ -28,7 +28,9 @@ if [[ "$(basename -- "$0")" != "install.sh" || ! -f "$SRC_DIR/net-watch.sh" ]]; 
 fi
 
 echo "==> Installing hostapd + dnsmasq + qrencode"
-for pkg in hostapd dnsmasq; do
+# iw: net-watch decides "Wi-Fi is down" with it. iptables: the captive-portal
+# redirect of port 80 to the panel. Neither is guaranteed on a minimal DietPi.
+for pkg in hostapd dnsmasq iw iptables; do
   dpkg -s "$pkg" >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
 done
 # qrencode draws the join-this-network QR on the HDMI setup screen; the screen

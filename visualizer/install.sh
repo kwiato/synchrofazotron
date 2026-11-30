@@ -146,6 +146,17 @@ if [[ ! -f $DEST/aout.env ]]; then
       BossDAC|sndrpihifiberry) AOUT_CARD="$c"; AOUT_MODE="dac"; break ;;
     esac
   done
+  # A DAC chosen in setup.sh whose overlay only loads after the pending
+  # reboot: its card is not there yet. Do not fall through to HDMI — this
+  # file is kept forever, and the DAC would stay silent after the reboot.
+  if [[ -z $AOUT_CARD ]] && grep -qx 'PISTREAM_AUDIO=dac' /etc/synchrofazotron.conf 2>/dev/null; then
+    AOUT_MODE="dac"
+    if grep -q '^PISTREAM_DAC_OVERLAY=hifiberry' /etc/synchrofazotron.conf; then
+      AOUT_CARD="sndrpihifiberry"
+    else
+      AOUT_CARD="BossDAC"
+    fi
+  fi
   if [[ -z $AOUT_CARD ]]; then
     for c in $CARD_IDS; do
       [[ $c == Loopback ]] && continue
