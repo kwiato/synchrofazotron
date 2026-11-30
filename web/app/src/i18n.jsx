@@ -35,8 +35,14 @@ const CACHE_KEY = 'i18n';
 export function I18nProvider({ children }) {
   const [data, setData] = useState(null);
   useEffect(() => {
-    fetch(apiUrl('/api/i18n'), { cache: 'no-store' })
+    // 4 s deadline: with the saved device unreachable (app opened away from
+    // home) the page would otherwise stay blank until the TCP timeout, with
+    // no way to reach the device picker.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    fetch(apiUrl('/api/i18n'), { cache: 'no-store', signal: ctrl.signal })
       .then((r) => r.json())
+      .finally(() => clearTimeout(timer))
       .then((d) => {
         try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch { /* full/private */ }
         // keep the picker's saved-devices list fresh: every successful boot

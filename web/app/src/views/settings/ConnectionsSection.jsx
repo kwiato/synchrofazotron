@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { useI18n } from '../../i18n.jsx';
 import { apiGet, apiPost } from '../../api.js';
 import { useApi } from '../../hooks.js';
+import { IS_APP, apiBase } from '../../host.js';
 import { WifiCard } from './ConfigSection.jsx';
 
 // Numbered how-to step whose i18n string carries inline HTML (<b>NAME</b>) —
@@ -15,7 +16,13 @@ export function ConnectionsSection() {
   const [src, reload] = useApi('/api/sources', 10000);
   const groups = (src && src.sources) || [];
   const g = (id) => groups.find((x) => x.id === id);
-  const lmsUrl = `http://${location.hostname}:${lmsPort}/material`;
+  // in the app the page itself lives on localhost — the LMS link has to point
+  // at the selected device, not at the phone
+  let lmsHost = location.hostname;
+  if (IS_APP && apiBase()) {
+    try { lmsHost = new URL(apiBase()).hostname; } catch { /* keep */ }
+  }
+  const lmsUrl = `http://${lmsHost}:${lmsPort}/material`;
   const spotify = g('spotify');
 
   return (
@@ -258,16 +265,18 @@ function BluetoothCard({ group, reloadSources }) {
     if (busy.current) return;
     busy.current = true;
     setMsg(t('js_bt_connecting'));
+    // finally: a request that fails or times out must still release `busy`,
+    // or the list stops refreshing and every later tap is ignored
     try { setMsg((await apiPost('/api/bt/connect', { mac })).message || ''); }
     catch { setMsg(t('js_conn_error')); }
-    busy.current = false;
+    finally { busy.current = false; }
     load();
   };
   const disconnect = async (mac) => {
     busy.current = true;
     try { setMsg((await apiPost('/api/bt/disconnect', { mac })).message || ''); }
-    catch { /* ignore */ }
-    busy.current = false;
+    catch { setMsg(t('js_conn_error')); }
+    finally { busy.current = false; }
     load();
   };
   const forget = async (mac, name) => {

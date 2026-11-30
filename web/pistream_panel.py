@@ -442,6 +442,8 @@ STR = {
         "js_reboot_confirm": "Reboot now? Music will stop for about a minute.",
         "js_rebooting": "Rebooting… the panel will come back in about a minute.",
         "reboot_done_toast": "Reboot finished",
+        "reboot_fail_toast": "The device did not come back — check it and reload.",
+        "setup_takeover_confirm": "A Synchrofazotron setup network was found. Switch to it to set up Wi-Fi? Only confirm on a network you connected to yourself.",
         "upd_done_toast": "Update finished",
         # server messages
         "wifi_bad_ssid": "Invalid SSID.",
@@ -799,6 +801,8 @@ STR = {
         "js_reboot_confirm": "Zrestartować teraz? Muzyka przestanie grać na około minutę.",
         "js_rebooting": "Restartuję… panel wróci za około minutę.",
         "reboot_done_toast": "Restart zakończony",
+        "reboot_fail_toast": "Urządzenie nie wróciło — sprawdź je i odśwież stronę.",
+        "setup_takeover_confirm": "Znaleziono sieć konfiguracyjną Synchrofazotronu. Przełączyć się na nią, żeby ustawić Wi-Fi? Potwierdź tylko w sieci, z którą samodzielnie się połączyłeś.",
         "upd_done_toast": "Aktualizacja zakończona",
         "wifi_bad_ssid": "Nieprawidłowy SSID.",
         "wifi_bad_key": "Hasło WPA musi mieć 8–63 znaki (puste = sieć otwarta).",

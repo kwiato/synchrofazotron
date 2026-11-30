@@ -42,8 +42,12 @@ export function useSwipe({ onLeft, onRight, onUp, onDown, threshold = 50 } = {})
 // old panel's "don't blank the UI on a hiccup" behaviour.
 export function useApi(path, interval) {
   const [data, setData] = useState(null);
+  const inFlight = useRef(false);
   const reload = useCallback(async () => {
+    if (inFlight.current) return;   // a slow device must not stack up polls
+    inFlight.current = true;
     try { setData(await apiGet(path)); } catch { /* keep last */ }
+    finally { inFlight.current = false; }
   }, [path]);
   useEffect(() => {
     reload();
@@ -77,16 +81,32 @@ export function useVolumes() {
 }
 
 // Polls /healthz until the device goes down and comes back (reboot / update),
-// then fires done(). Falls through after ~4 min so spinners never hang.
+// then fires done(true). After ~4 min it gives up with done(false) so spinners
+// never hang — and so a device that never went down (or never came back) is
+// not reported as a finished restart.
 export function watchComeBack(done) {
   let wentDown = false;
+  let busy = false;
+  let finished = false;
   const started = Date.now();
+  const finish = (ok) => {
+    if (finished) return;             // overlapping ticks must not fire twice
+    finished = true;
+    clearInterval(iv);
+    done(ok);
+  };
   const iv = setInterval(async () => {
+    if (busy || finished) return;
+    busy = true;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
-      const r = await fetch(apiUrl('/healthz'), { cache: 'no-store' });
-      if (r.ok && wentDown) { clearInterval(iv); done(); return; }
+      const r = await fetch(apiUrl('/healthz'), { cache: 'no-store', signal: ctrl.signal });
+      if (r.ok && wentDown) finish(true);
     } catch { wentDown = true; }        // unreachable -> restarting
-    if (Date.now() - started > 240000) { clearInterval(iv); done(); }
+    clearTimeout(timer);
+    busy = false;
+    if (Date.now() - started > 240000) finish(false);
   }, 3000);
 }
 
@@ -97,9 +117,17 @@ export async function doReboot({ t, onStart, onDone }) {
   if (!confirm(t('js_reboot_confirm'))) return;
   if (onStart) onStart();
   dropSpin('js_rebooting');
-  try { await apiPost('/api/reboot'); } catch { /* it is going down anyway */ }
-  watchComeBack(() => {
+  try {
+    const r = await apiPost('/api/reboot', undefined, 8000);
+    if (r && r.ok === false) {          // the device refused: nothing restarts
+      if (onDone) onDone();
+      dropDone('reboot_fail_toast', { tone: 'danger' });
+      return;
+    }
+  } catch { /* no answer: it may already be going down — watch for it */ }
+  watchComeBack((ok) => {
     if (onDone) onDone();
-    dropDone('reboot_done_toast', { reloadMs: 1900 });
+    if (ok) dropDone('reboot_done_toast', { reloadMs: 1900 });
+    else dropDone('reboot_fail_toast', { tone: 'danger' });
   });
 }
