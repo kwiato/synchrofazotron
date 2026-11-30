@@ -180,6 +180,25 @@ Install with `PISTREAM_VISUALIZER=1` during setup, or later with
   `journalctl -fu pistream-net-watch`).
 - Promote the `glyphs` shader draft from the studio to `visualizer/glsl/`
   once it looks right.
+- **Replace the committed signing key of the native app.**
+  `android/app/debug.keystore` (password `android`) is in the repository, so
+  anyone can sign an APK the app accepts as its own update. Steps: generate a
+  new keystore, store it as a GitHub Actions secret (the way
+  `build-app.yml` already does for the Capacitor app with `keystore.properties`),
+  make `android/app/build.gradle.kts` read it, delete `debug.keystore` from
+  the repository. The signature changes, so the app cannot update in place —
+  every installed copy has to be uninstalled and installed again once.
+- Decided, not a to-do: the panel has **no login**. Every device on the home
+  network (and on the tailnet) is trusted; foreign web pages are kept out by
+  the origin check. Revisit only if the device is ever put on a shared
+  network — that would also need a per-device password for the setup AP
+  (now the same on every unit) and a confirmation step for Improv.
+- Left from the 2026-11 review: limit `build-glslviewer.yml` to `main` and pin
+  the upstream version (any edit of that file rebuilds from upstream HEAD);
+  pin the CI actions to commits; check the `pistream` sample rate with the
+  visualizer running; page-flip handling in `viz-glsl.c`; the 10-minute
+  window of the setup AP; in the native app — refresh of the Bluetooth list,
+  empty cards after a failed request, polling in the background.
 
 ## Credits
 
