@@ -12,6 +12,9 @@ name: Build viz-glsl (arm64)
 on:
   workflow_dispatch: {}
   push:
+    # main only: this workflow overwrites the release asset that devices
+    # download and run as root — a work-in-progress branch must not replace it
+    branches: [ main ]
     paths:
       - 'visualizer/viz-glsl.c'
       - '.github/workflows/build-viz-glsl.yml'

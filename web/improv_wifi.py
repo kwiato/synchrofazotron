@@ -34,6 +34,7 @@ import os
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -179,14 +180,17 @@ def panel_wifi_add(ssid, key):
 
 
 def panel_wifi_current():
-    """Current SSID per the panel, or '' if none/unknown."""
+    """Current SSID per the panel: '' when not on Wi-Fi, None when the panel
+    could not be asked (restarting, not up yet). The two must not be mixed
+    up — "unknown" read as "offline" made an online device start advertising
+    a connectable setup service every time the panel restarted."""
     try:
         with urllib.request.urlopen(f"{PANEL_URL}/api/wifi", timeout=5) as r:
             cur = (json.loads(r.read().decode("utf-8", "replace"))
                    or {}).get("current")
         return (cur or {}).get("ssid", "") if cur else ""
     except Exception:  # noqa: BLE001
-        return ""
+        return None
 
 
 def wait_for_connection(ssid, timeout=CONNECT_TIMEOUT_SEC):
@@ -355,10 +359,23 @@ class RpcCommandChrc(Characteristic):
                          ["write", "write-without-response"], service)
         self.improv = improv
         self._buf = bytearray()
+        self._buf_at = 0.0
 
     @dbus.service.method(GATT_CHRC_IFACE, in_signature="aya{sv}")
     def WriteValue(self, value, options):
+        # A frame arrives in one burst. Leftovers from an earlier, abandoned
+        # write (a client that disconnected mid-frame, a stray byte) must not
+        # swallow the next client's frames — drop them after 2 s of silence.
+        now = time.time()
+        if self._buf and now - self._buf_at > 2:
+            self._buf.clear()
+        self._buf_at = now
         self._buf.extend(bytes(bytearray(value)))
+        # SSID (<=32) + key (<=63) + framing fits well under 110 bytes
+        if len(self._buf) >= 2 and self._buf[1] > 110:
+            self._buf.clear()
+            self.improv.set_error(ERR_INVALID_RPC)
+            return
         # Try to parse a complete frame; keep buffering if truncated.
         try:
             command, data = parse_rpc_command(self._buf)
@@ -464,30 +481,46 @@ class Improv:
                 log(f"bad wifi payload: {e}")
                 self.set_error(ERR_INVALID_RPC)
                 return
+            # Provisioning is for a device that is NOT on Wi-Fi. A central
+            # that connected earlier and stayed connected must not be able to
+            # re-point a device that is online again.
+            if panel_wifi_current():
+                log("refused: the device is already on Wi-Fi")
+                self.set_error(ERR_NOT_AUTHORIZED)
+                return
             self._provisioning = True
             self.set_state(STATE_PROVISIONING)
-            # Do the (blocking) join off the D-Bus thread.
-            GLib.idle_add(self._do_provision, ssid, password)
+            # The join blocks for up to ~a minute (panel call + waiting for
+            # the connection). It runs in its own thread: on the GLib loop it
+            # froze the whole GATT server — reads of the state characteristics
+            # timed out and clients dropped the link. Results go back to the
+            # loop with idle_add (dbus-python objects are not thread-safe).
+            threading.Thread(target=self._do_provision, args=(ssid, password),
+                             daemon=True).start()
             return
         log(f"unknown command 0x{command:02x}")
         self.set_error(ERR_UNKNOWN_CMD)
 
     def _do_provision(self, ssid, password):
+        """Worker thread: talks to the panel only; touches GATT via idle_add."""
         log(f"provisioning ssid={ssid!r}")
         ok, message = panel_wifi_add(ssid, password)
         if not ok:
             log(f"panel wifi_add failed: {message}")
-            self.set_error(ERR_UNABLE_TO_CONNECT)
-            self.set_state(STATE_AUTHORIZED)
-            self._provisioning = False
-            return False
-        if wait_for_connection(ssid):
+            connected = False
+        else:
+            connected = wait_for_connection(ssid)
+            if not connected:
+                log("saved but did not confirm a connection in time")
+        GLib.idle_add(self._provision_done, connected)
+
+    def _provision_done(self, connected):
+        if connected:
             url = f"http://{HOSTNAME}:{PANEL_PORT}"
             log(f"connected; redirect={url}")
             self.result.set_value(build_rpc_result(CMD_SEND_WIFI, [url]))
             self.set_state(STATE_PROVISIONED)
         else:
-            log("saved but did not confirm a connection in time")
             self.set_error(ERR_UNABLE_TO_CONNECT)
             self.set_state(STATE_AUTHORIZED)
         self._provisioning = False
@@ -543,9 +576,26 @@ def main():
     def register_app_reply():
         log("GATT application registered")
 
+    exit_code = {"rc": 0}
+
     def register_app_error(error):
         log(f"failed to register GATT application: {error}")
+        exit_code["rc"] = 1     # a failure, so systemd restarts the service
         mainloop.quit()
+
+    # bluetoothd restarted (package upgrade, Bluetooth switched off and on in
+    # the panel): our GATT registration is gone with the old daemon, while
+    # this process would keep advertising a service nobody serves. Exit with
+    # an error when BlueZ comes back, so systemd starts us afresh.
+    def bluez_owner_changed(_name, _old, new):
+        if new:
+            log("bluetoothd (re)appeared — restarting to register again")
+            exit_code["rc"] = 1
+            mainloop.quit()
+
+    bus.add_signal_receiver(
+        bluez_owner_changed, signal_name="NameOwnerChanged",
+        dbus_interface="org.freedesktop.DBus", arg0=BLUEZ)
 
     adv_state = {"on": False}
     force_adv = os.environ.get("PISTREAM_IMPROV_FORCE_ADV") == "1"
@@ -556,8 +606,13 @@ def main():
             adv_state["on"] = True
             log("advertising Improv (legacy HCI, device is offline)")
 
-    def do_disable_adv():
-        hci_adv_disable()
+    def do_disable_adv(force=False):
+        # only on the on->off transition (and once at start / on shutdown):
+        # no point sending a raw HCI command behind BlueZ's back every 15 s
+        # for as long as the device is online
+        if adv_state["on"] or force or not adv_state.get("synced"):
+            hci_adv_disable()   # first call always: a killed predecessor may
+            adv_state["synced"] = True   # have left advertising on
         if adv_state["on"]:
             adv_state["on"] = False
             log("stopped advertising (device is online)")
@@ -571,8 +626,10 @@ def main():
         advertising on regardless (for testing on a box that is online)."""
         if improv._provisioning:
             return True
-        on_wifi = bool(panel_wifi_current())
-        if on_wifi and not force_adv:
+        ssid = panel_wifi_current()
+        if ssid is None and not force_adv:
+            return True   # panel not answering: unknown — keep the current state
+        if ssid and not force_adv:
             do_disable_adv()
         else:
             do_enable_adv()
@@ -584,7 +641,7 @@ def main():
         error_handler=register_app_error)
 
     def _shutdown(*_):
-        do_disable_adv()
+        do_disable_adv(force=True)
         mainloop.quit()
         return False
 
@@ -597,6 +654,8 @@ def main():
 
     log("Improv Wi-Fi service running")
     mainloop.run()
+    if exit_code["rc"]:
+        raise SystemExit(exit_code["rc"])
 
 
 if __name__ == "__main__":

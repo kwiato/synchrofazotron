@@ -1,6 +1,9 @@
 package com.synchrofazotron.panel;
 
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -18,6 +21,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 // Self-update for the sideloaded .dev channel: downloads the release APK with
 // native HTTP and hands the file to the system package installer. The previous
@@ -47,11 +53,46 @@ public class ApkInstallerPlugin extends Plugin {
         call.resolve();
     }
 
+    // The only place an update may come from. The WebView also runs code that
+    // arrives from the selected device over plain HTTP (plugin UIs, strings),
+    // and that code can call this plugin — so "any https URL" would let a
+    // tampered or spoofed panel push an arbitrary APK at the user.
+    private static final String RELEASE_PREFIX =
+            "https://github.com/kwiato/synchrofazotron/releases/download/";
+
+    // Signing certificates of an installed package or of an APK file.
+    @SuppressWarnings("deprecation")
+    private static Set<Signature> signers(PackageInfo info) {
+        Set<Signature> out = new HashSet<>();
+        if (info != null && info.signatures != null) {
+            out.addAll(Arrays.asList(info.signatures));
+        }
+        return out;
+    }
+
+    // The downloaded file must be THIS app, signed with THIS app's key —
+    // i.e. a real update of the installed app and nothing else.
+    @SuppressWarnings("deprecation")
+    private void verifyIsOurUpdate(File apk) throws Exception {
+        PackageManager pm = getContext().getPackageManager();
+        String self = getContext().getPackageName();
+        PackageInfo archive = pm.getPackageArchiveInfo(
+                apk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        if (archive == null || !self.equals(archive.packageName)) {
+            throw new Exception("downloaded file is not an update of this app");
+        }
+        Set<Signature> mine = signers(pm.getPackageInfo(self, PackageManager.GET_SIGNATURES));
+        Set<Signature> theirs = signers(archive);
+        if (mine.isEmpty() || !mine.equals(theirs)) {
+            throw new Exception("update is signed with a different key");
+        }
+    }
+
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         String url = call.getString("url", "");
-        if (!url.startsWith("https://")) {
-            call.reject("https URL required");
+        if (!url.startsWith(RELEASE_PREFIX)) {
+            call.reject("not a release URL of this app");
             return;
         }
         new Thread(() -> {
@@ -86,6 +127,12 @@ public class ApkInstallerPlugin extends Plugin {
                             notifyListeners("progress", ev);
                         }
                     }
+                }
+                try {
+                    verifyIsOurUpdate(apk);
+                } catch (Exception e) {
+                    apk.delete();
+                    throw e;
                 }
                 Uri uri = FileProvider.getUriForFile(getContext(),
                         getContext().getPackageName() + ".fileprovider", apk);

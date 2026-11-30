@@ -1106,8 +1106,18 @@ def _auto_trust_loop():
     (projectors, TVs) would deadlock: never connected -> never trusted -> never
     able to connect. Pairing itself stays gated behind the panel button, so
     every paired device is one the user let in."""
+    rounds = 0
     while True:
         try:
+            # bluetoothd comes up pairable after every (re)start. Outside a
+            # pairing window that must not stay: with the auto-accepting agent
+            # anything that knows the adapter's address could pair unasked.
+            rounds += 1
+            if (rounds % 6 == 0 and not _pair_closer_alive
+                    and "Pairable: yes" in _bt_show()):
+                with _pair_lock:
+                    if not _pair_closer_alive:
+                        _run(["bluetoothctl", "pairable", "off"])
             paired = {mac.upper() for mac, _name in _paired_devices()}
             # forget cache entries of devices that are gone: a device removed
             # outside the panel and paired again is a new, untrusted object
@@ -2035,7 +2045,12 @@ def _viz_updating_on():
                 or not _viz_glsl_ok()):
             return
         engine, shader = _viz_engine()
-        _file_write(VIZ_RESTORE_FILE, json.dumps({"engine": engine, "shader": shader}))
+        # Keep an existing restore file: a second "Update" after a failed one
+        # finds the spinner already showing, and saving THAT as the state to
+        # restore left the visualizer pointing at a shader deleted afterwards.
+        if not os.path.isfile(VIZ_RESTORE_FILE) and shader != VIZ_UPDATING_SHADER:
+            _file_write(VIZ_RESTORE_FILE,
+                        json.dumps({"engine": engine, "shader": shader}))
         _file_write(os.path.join(VIZ_GLSL_DIR, VIZ_UPDATING_SHADER + ".frag"),
                     _VIZ_UPDATING_FRAG)
         _file_write(VIZ_ENGINE_FILE, f"glsl {VIZ_UPDATING_SHADER}\n")
@@ -2536,14 +2551,30 @@ def _lms_request(params):
         return json.loads(r.read().decode()).get("result", {})
 
 
+def _lms_find_player():
+    """Id of THIS device's player. LMS lists every player that ever registered
+    with it (another Squeezebox, a phone app with a local player): taking the
+    first entry could aim play/pause, volume and the auto-pause arbiter at
+    somebody else's player. Prefer the one named like our squeezelite, then a
+    connected one, then whatever is there."""
+    loop = _lms_request(["", ["players", "0", "20"]]).get("players_loop", [])
+    if not loop:
+        return ""
+    for p in loop:
+        if p.get("name") == SQUEEZELITE_PLAYER:
+            return p.get("playerid", "")
+    for p in loop:
+        if str(p.get("connected")) == "1":
+            return p.get("playerid", "")
+    return loop[0].get("playerid", "")
+
+
 def _lms_state():
     """Returns {'mode','title'} of the Squeezelite player, or None."""
     global _lms_playerid
     try:
         if not _lms_playerid:
-            loop = _lms_request(["", ["players", "0", "10"]]).get("players_loop", [])
-            if loop:
-                _lms_playerid = loop[0]["playerid"]
+            _lms_playerid = _lms_find_player() or None
         if not _lms_playerid:
             return None
         res = _lms_request([_lms_playerid, ["status", "-", 1, "tags:adN"]])
@@ -2579,9 +2610,7 @@ _LMS_VERBS = {"presets", "local", "music", "sports", "news", "talk",
 def _lms_pid():
     global _lms_playerid
     if not _lms_playerid:
-        loop = _lms_request(["", ["players", "0", "10"]]).get("players_loop", [])
-        if loop:
-            _lms_playerid = loop[0]["playerid"]
+        _lms_playerid = _lms_find_player() or None
     return _lms_playerid or ""
 
 
@@ -3335,9 +3364,18 @@ def _autopause_loop():
 # Playback control (play/pause) per source
 # ---------------------------------------------------------------------------
 def _bt_player_path():
-    m = re.search(r"/org/bluez/hci0/dev_[0-9A-Fa-f_]+/player\d+",
-                  _run(["busctl", "tree", "org.bluez"]))
-    return m.group(0) if m else None
+    players = re.findall(r"/org/bluez/hci0/dev_[0-9A-Fa-f_]+/player\d+",
+                         _run(["busctl", "tree", "org.bluez"]))
+    if not players:
+        return None
+    # with several phones around, control the one that is actually streaming
+    for s in _bt_streams():
+        if s.get("running") and s.get("mac"):
+            tag = "dev_" + s["mac"].upper().replace(":", "_")
+            for p in players:
+                if tag in p:
+                    return p
+    return players[0]
 
 
 def _control(source, action):
