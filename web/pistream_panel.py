@@ -13,11 +13,14 @@ Listens on 0.0.0.0:8787 by default (reachable via Tailscale and LAN).
 """
 
 import glob
+import html as html_mod
+import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -121,6 +124,7 @@ STR = {
         "radio_added": "Added to favorites",
         "radio_removed": "Removed from favorites",
         "radio_play_err": "Could not play that station",
+        "radio_unreachable": "The station's stream does not answer — its address may be out of date.",
         "radio_unavailable": "Lyrion Music Server is not reachable.",
         "st_wifi_off": "Not connected",
         "st_bt_ready": "Ready",
@@ -256,6 +260,8 @@ STR = {
         "bt_conn_ok": "Connected.",
         "bt_conn_fail": "Could not connect (device off / out of range / Bluetooth disabled on the phone?).",
         "bt_disc_ok": "Disconnected.",
+        "bt_disc_fail": "Could not disconnect the device.",
+        "pair_fail": "Could not turn on pairing mode (is Bluetooth enabled?).",
         "bts_debug_btn": "Audio/BT diagnostics",
         "bts_test_btn": "Test sound",
         "audio_test_btn": "Test the selected output",
@@ -377,7 +383,7 @@ STR = {
         "name_note": "The name shown here, seen while pairing Bluetooth, and used for AirPlay / LMS. The hostname follows a simplified version (spaces become dashes).",
         "name_ph": "Device name",
         "name_save": "Save name",
-        "name_bad": "The name must be 1-32 characters (no quotes or backslashes).",
+        "name_bad": "The name must be 1-32 characters: letters, digits, spaces and - _ . only.",
         "name_set": "Renamed to {name}. The hostname and network address may change; some names refresh after a reboot.",
         "name_edit": "Rename",
         "ping_btn": "Ping",
@@ -480,6 +486,7 @@ STR = {
         "radio_added": "Dodano do ulubionych",
         "radio_removed": "Usunięto z ulubionych",
         "radio_play_err": "Nie udało się odtworzyć tej stacji",
+        "radio_unreachable": "Strumień stacji nie odpowiada — jej adres może być nieaktualny.",
         "radio_unavailable": "Lyrion Music Server jest nieosiągalny.",
         "st_wifi_off": "Brak sieci",
         "st_bt_ready": "Gotowy",
@@ -611,6 +618,8 @@ STR = {
         "bt_conn_ok": "Połączono.",
         "bt_conn_fail": "Nie udało się połączyć (urządzenie wyłączone / poza zasięgiem / Bluetooth w telefonie wyłączony?).",
         "bt_disc_ok": "Rozłączono.",
+        "bt_disc_fail": "Nie udało się rozłączyć urządzenia.",
+        "pair_fail": "Nie udało się włączyć trybu parowania (czy Bluetooth jest włączony?).",
         "bts_debug_btn": "Diagnostyka audio/BT",
         "bts_test_btn": "Test dźwięku",
         "audio_test_btn": "Testuj wybrane wyjście",
@@ -732,7 +741,7 @@ STR = {
         "name_note": "Nazwa pokazywana tutaj, widoczna przy parowaniu Bluetooth oraz używana dla AirPlay / LMS. Hostname przyjmuje uproszczoną wersję (spacje zamieniane na myślniki).",
         "name_ph": "Nazwa urządzenia",
         "name_save": "Zapisz nazwę",
-        "name_bad": "Nazwa musi mieć 1-32 znaki (bez cudzysłowów i backslashy).",
+        "name_bad": "Nazwa musi mieć 1-32 znaki: tylko litery, cyfry, spacje oraz - _ .",
         "name_set": "Zmieniono nazwę na {name}. Hostname i adres w sieci mogą się zmienić; część nazw odświeży się po restarcie.",
         "name_edit": "Zmień nazwę",
         "ping_btn": "Ping",
@@ -825,11 +834,34 @@ def T(key):
 _pair_lock = threading.Lock()
 _pair_deadline = 0.0               # unix ts until which the pairing window lasts
 _trusted = set()                   # cache: MACs already marked as trusted
+_pair_closer_alive = False         # a thread is waiting to close the window
+_bt_user_off = set()               # MACs the user disconnected by hand
+_bt_busy = threading.Lock()        # one Pi-initiated connect at a time
+_bt_up_cache = [0.0, True]         # [checked at, bluetooth.service active]
+
+
+def _bt_up():
+    """Is bluetooth.service running? Cached for 5 s. With the daemon stopped
+    (Bluetooth source switched off) every bluetoothctl call would otherwise
+    sit in "Waiting to connect to bluetoothd" until its timeout — stalling
+    /api/status and the background loops for many seconds per call."""
+    now = time.time()
+    if now - _bt_up_cache[0] > 5:
+        try:
+            r = subprocess.run(["systemctl", "is-active", "--quiet", "bluetooth"],
+                               timeout=5)
+            _bt_up_cache[1] = r.returncode == 0
+        except Exception:  # noqa: BLE001
+            _bt_up_cache[1] = False
+        _bt_up_cache[0] = now
+    return _bt_up_cache[1]
 
 
 def _run(cmd, timeout=8):
     if DEV_MODE:
         return ""   # sandbox: never touch the host while previewing locally
+    if cmd and cmd[0] == "bluetoothctl" and not _bt_up():
+        return ""   # daemon down: nothing to ask, do not wait for the timeout
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return out.stdout.strip()
@@ -875,8 +907,11 @@ def _bt_connect(mac):
     """Connects an already-paired device (no pairing mode needed)."""
     if not _MAC_RE.fullmatch(mac):
         return False, T("bt_bad_mac")
-    _run(["bluetoothctl", "power", "on"])
-    out = _run(["bluetoothctl", "connect", mac], timeout=25)
+    mac = mac.upper()
+    _bt_user_off.discard(mac)   # the user wants it back: auto-reconnect again
+    with _bt_busy:              # never page while the reconnect loop is paging
+        _run(["bluetoothctl", "power", "on"])
+        out = _run(["bluetoothctl", "connect", mac], timeout=25)
     if "Connection successful" in out:
         return True, T("bt_conn_ok")
     return False, T("bt_conn_fail")
@@ -885,16 +920,25 @@ def _bt_connect(mac):
 def _bt_disconnect(mac):
     if not _MAC_RE.fullmatch(mac):
         return False, T("bt_bad_mac")
+    mac = mac.upper()
+    # A disconnect asked for in the panel must stick: without this the
+    # reconnect loop pages the device again seconds later and takes the
+    # phone's audio back. Cleared when the device connects again.
+    _bt_user_off.add(mac)
     out = _run(["bluetoothctl", "disconnect", mac], timeout=15)
-    return "__err__" not in out and "Failed" not in out, T("bt_disc_ok")
+    if "__err__" in out or "Failed" in out:
+        return False, T("bt_disc_fail")
+    return True, T("bt_disc_ok")
 
 
 def _bt_forget(mac):
     """Removes the pairing entirely (the phone must pair again)."""
     if not _MAC_RE.fullmatch(mac):
         return False, T("bt_bad_mac")
+    mac = mac.upper()
     out = _run(["bluetoothctl", "remove", mac], timeout=10)
     _trusted.discard(mac)
+    _bt_user_off.discard(mac)
     return "__err__" not in out and "Failed" not in out, T("bt_forgot")
 
 
@@ -999,24 +1043,55 @@ def _start_pairing(window=PAIR_WINDOW_SEC):
     `bt-agent -c NoInputNoOutput` service — that is why we do NOT register our
     own agent here (two agents would collide). The headless Pi never has to
     confirm anything.
+
+    Returns True when the adapter really became discoverable — the countdown
+    is only started then, so the UI never shows a window that is not open.
     """
-    global _pair_deadline
+    global _pair_deadline, _pair_closer_alive
     with _pair_lock:
-        was_active = _pair_deadline > time.time()
-        _pair_deadline = time.time() + window
         _run(["bluetoothctl", "power", "on"])
         _run(["bluetoothctl", "pairable", "on"])
-        _run(["bluetoothctl", "discoverable", "on"])
-        if was_active:
-            return  # the closer thread is already running, we just extended the window
+        if _pair_closer_alive:
+            # Extending an open window: BlueZ runs its own DiscoverableTimeout
+            # (180 s) from the moment discoverable was switched on, and "on"
+            # for an already discoverable adapter does not restart it. Off and
+            # on again does.
+            _run(["bluetoothctl", "discoverable", "off"])
+        out = _run(["bluetoothctl", "discoverable", "on"])
+        if not DEV_MODE and "succeeded" not in out:
+            if not _pair_closer_alive:
+                _run(["bluetoothctl", "pairable", "off"])
+            return False
+        _pair_deadline = time.time() + window
+        if _pair_closer_alive:
+            return True  # the closer thread is already running, window extended
+        _pair_closer_alive = True
 
         def _closer():
-            while time.time() < _pair_deadline:
+            global _pair_closer_alive
+            while True:
                 time.sleep(1)
-            _run(["bluetoothctl", "discoverable", "off"])
-            _run(["bluetoothctl", "pairable", "off"])
+                # Re-check and close under the lock: a "Pair" pressed right at
+                # the end must either extend this window or start a new one —
+                # never have its fresh window shut by this thread.
+                with _pair_lock:
+                    if time.time() >= _pair_deadline:
+                        _run(["bluetoothctl", "discoverable", "off"])
+                        _run(["bluetoothctl", "pairable", "off"])
+                        _pair_closer_alive = False
+                        return
 
         threading.Thread(target=_closer, daemon=True).start()
+        return True
+
+
+def _pairing_reset():
+    """Panel start: close whatever pairing state was left behind. A panel
+    restart in the middle of a window (update, plugin install, crash) kills
+    the closer thread, and the adapter would stay pairable — with the
+    auto-accepting agent — until the next window is opened and closed."""
+    _run(["bluetoothctl", "discoverable", "off"])
+    _run(["bluetoothctl", "pairable", "off"])
 
 
 def _auto_trust_loop():
@@ -1029,13 +1104,20 @@ def _auto_trust_loop():
     every paired device is one the user let in."""
     while True:
         try:
-            for mac, _name in _paired_devices():
-                if mac not in _trusted:
-                    _run(["bluetoothctl", "trust", mac])
+            paired = {mac.upper() for mac, _name in _paired_devices()}
+            # forget cache entries of devices that are gone: a device removed
+            # outside the panel and paired again is a new, untrusted object
+            _trusted.intersection_update(paired)
+            for mac in paired - _trusted:
+                # cache only on success — a failed call (bluetoothd busy right
+                # after pairing) has to be retried on the next round
+                if "succeeded" in _run(["bluetoothctl", "trust", mac]):
                     _trusted.add(mac)
         except Exception:  # noqa: BLE001
             pass
-        time.sleep(5)
+        # A phone opens A2DP a second or two after pairing: while the window
+        # is open poll fast, so it is trusted before that first connect.
+        time.sleep(1 if _pair_seconds_left() else 5)
 
 
 # Reconnecting after boot: phones do not always reconnect to an A2DP sink on
@@ -1045,7 +1127,8 @@ def _auto_trust_loop():
 # then optional periodic retries gated by a panel toggle (default off).
 BT_AUTOCONNECT = os.environ.get("PISTREAM_BT_AUTOCONNECT", "1") == "1"
 BT_BURST_WINDOW = 120       # aggressive reconnect window after start (seconds)
-BT_BURST_INTERVAL = 10      # retry every 10 s during the burst
+BT_BURST_INTERVAL = 20      # pause between rounds during the burst — paging
+                            # blocks inbound connections, so leave real gaps
 BT_CFG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "bt-reconnect.json")
 
@@ -1077,15 +1160,28 @@ def _bt_autoconnect_loop():
         try:
             cfg = _bt_reconnect_cfg()
             in_burst = (time.time() - start) < BT_BURST_WINDOW
+            # a device that is connected again came back on its own (or via
+            # the panel): its manual-disconnect hold-off is over
+            _bt_user_off.difference_update(
+                m.upper() for m, _n in _connected_devices())
             if in_burst or cfg["enabled"]:
-                if _pair_seconds_left() == 0:  # keep out of an open pairing window
-                    if "Powered: yes" not in _bt_show():
-                        _run(["bluetoothctl", "power", "on"])
-                    if not _connected_devices():
-                        for mac, _name in _paired_devices():
-                            _run(["bluetoothctl", "connect", mac], timeout=15)
-                            if _connected_devices():
-                                break
+                if _bt_up() and "Powered: yes" not in _bt_show():
+                    _run(["bluetoothctl", "power", "on"])
+                for mac, _name in _paired_devices():
+                    # Re-checked before EVERY device, not once per round: each
+                    # connect pages for seconds, and while the Pi is paging a
+                    # phone connecting by itself is turned away. So stop as
+                    # soon as something is connected or a pairing window opens.
+                    if _pair_seconds_left() or _connected_devices():
+                        break
+                    if mac.upper() in _bt_user_off:
+                        continue    # disconnected by hand — leave it alone
+                    if not _bt_busy.acquire(blocking=False):
+                        break       # a panel-initiated connect is running
+                    try:
+                        _run(["bluetoothctl", "connect", mac], timeout=12)
+                    finally:
+                        _bt_busy.release()
                 interval = BT_BURST_INTERVAL if in_burst else cfg["interval"]
         except Exception:  # noqa: BLE001
             pass
@@ -1108,7 +1204,10 @@ def _service_active(name):
 # ---------------------------------------------------------------------------
 SOURCE_GROUPS = (
     {"id": "bluetooth", "label": "Bluetooth",
-     "services": ("bluetooth", "bluealsa", "bluealsa-aplay")},
+     # bt-agent right after bluetooth: it Requires=bluetooth.service, so it is
+     # stopped together with it but NOT started again when bluetooth comes
+     # back — without it here, off+on left the Pi with no pairing agent.
+     "services": ("bluetooth", "bt-agent", "bluealsa", "bluealsa-aplay")},
     {"id": "airplay", "label": "AirPlay", "services": ("shairport-sync",)},
     {"id": "lms", "label": "LMS", "services": ("lyrionmusicserver", "squeezelite")},
     {"id": "spotify", "label": "Spotify", "services": ("raspotify",)},
@@ -1144,6 +1243,7 @@ def _source_toggle(sid, enable):
     verb = "enable" if enable else "disable"
     for s in g["services"]:
         _run(["systemctl", verb, "--now", s], timeout=25)
+    _bt_up_cache[0] = 0.0   # bluetooth may just have changed state
     if not all(_service_active(s) == enable for s in g["services"]):
         return False, T("src_fail_msg").format(name=g["label"])
     return True, T("src_on_msg" if enable else "src_off_msg").format(name=g["label"])
@@ -1196,7 +1296,10 @@ def _wifi_db_write(slots):
             if f in s:
                 lines.append(f"aWIFI_{f}[{i}]='{esc(s[f])}'")
     tmp = WIFI_DB + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    # created 0600 from the start — the keys must never be world-readable,
+    # not even for the moment before a chmod
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     os.chmod(tmp, 0o600)
     os.replace(tmp, WIFI_DB)
@@ -1338,9 +1441,14 @@ def _wifi_payload():
 def _wifi_add(ssid, key):
     """Adds/updates a network. Returns (ok, message)."""
     ssid, key = ssid.strip(), key.strip()
-    if not ssid or len(ssid.encode()) > 32:
+    # No control characters (a newline would split the entry across lines in
+    # the database and in wpa_supplicant.conf) and no double quote in the
+    # SSID (it is written there as ssid="…").
+    if (not ssid or len(ssid.encode()) > 32 or '"' in ssid
+            or any(ord(c) < 32 or ord(c) == 127 for c in ssid)):
         return False, T("wifi_bad_ssid")
-    if key and not 8 <= len(key) <= 63:
+    if key and (not 8 <= len(key.encode()) <= 63
+                or any(ord(c) < 32 or ord(c) == 127 for c in key)):
         return False, T("wifi_bad_key")
     with _wifi_lock:
         slots = _wifi_db_read()
@@ -2018,7 +2126,9 @@ def _file_read(path):
 
 
 def _file_write(path, txt):
-    tmp = path + ".tmp"
+    # unique temp name: two requests saving the same file at once must not
+    # write into (and then fight over) one shared "<path>.tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(txt)
     os.replace(tmp, path)
@@ -2239,7 +2349,11 @@ def _name_valid(name):
     name = " ".join(name.split())          # collapse/trim whitespace
     if not 1 <= len(name) <= 32:
         return None
-    if any(ord(c) < 32 for c in name) or '"' in name or "\\" in name:
+    # Letters, digits, space and - _ . only. The name is written into shell-
+    # format config files (squeezelite ARGS='… -n "<name>"', sourced by init
+    # scripts) and into HTML strings: quotes, $ ` < > & and the like would
+    # break the player's start-up or run as code.
+    if not all(c.isalnum() or c in " -_." for c in name):
         return None
     return name
 
@@ -2598,8 +2712,12 @@ def _lms_fav_play(fav_id, url="", title=""):
     radio-tab plays; anything else plays through the favorites plugin."""
     if url and urllib.parse.urlsplit(url).netloc in _TUNEIN_HOSTS:
         direct = _tunein_resolve(url)
+        if direct is None:
+            return _UNREACHABLE
         if direct:
             return _lms_play_url(direct, title)
+    elif url.startswith(("http://", "https://")) and not _stream_alive(url):
+        return _UNREACHABLE
     if not fav_id:
         return {"ok": False}
     _lms_request([_lms_pid(), ["favorites", "playlist", "play", "item_id:" + fav_id]])
@@ -2640,9 +2758,64 @@ def _radio_deattribute(url):
         (u.scheme, u.netloc, u.path, urllib.parse.urlencode(q), u.fragment))
 
 
+_UNREACHABLE = {"ok": False, "error": "unreachable"}
+
+
+def _stream_alive(url, timeout=3):
+    """Does anything answer at this stream URL? One request, first bytes only.
+
+    Station directories go stale: a station moves servers and TuneIn keeps
+    listing the old addresses for years. LMS then sits in a connect timeout
+    and the user just hears nothing. Deliberately lenient — only "nobody
+    there" counts as dead (refused, timed out, no reply at all); any HTTP or
+    SHOUTcast ("ICY 200 OK") status line means LMS should have a go."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        tls = u.scheme == "https"
+        sock = socket.create_connection(
+            (u.hostname, u.port or (443 if tls else 80)), timeout=timeout)
+    except (OSError, ValueError, TypeError):
+        return False
+    try:
+        if tls:
+            # reachability only — the player does its own certificate checks
+            sock = ssl._create_unverified_context().wrap_socket(
+                sock, server_hostname=u.hostname)
+        path = (u.path or "/") + ("?" + u.query if u.query else "")
+        sock.sendall((f"GET {path} HTTP/1.0\r\nHost: {u.netloc}\r\n"
+                      "User-Agent: Synchrofazotron\r\nIcy-MetaData: 1\r\n\r\n").encode())
+        return bool(re.match(rb"(HTTP/\d\.\d|ICY) \d{3}", sock.recv(32)))
+    except (OSError, ValueError):
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _first_alive(urls):
+    """The first URL (in the given order) that answers, probed in parallel so
+    a list of dead servers costs one timeout, not one per entry. '' = none."""
+    urls = urls[:5]
+    alive = [False] * len(urls)
+
+    def probe(i):
+        alive[i] = _stream_alive(urls[i])
+
+    threads = [threading.Thread(target=probe, args=(i,), daemon=True)
+               for i in range(len(urls))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(8)
+    return next((u for u, ok in zip(urls, alive) if ok), "")
+
+
 def _tunein_resolve(url):
-    """Tune.ashx -> the station's direct stream URL ('' when unresolvable —
-    the caller then falls back to the original URL). Only the station id is
+    """Tune.ashx -> the station's direct stream URL. '' when unresolvable
+    (the caller then falls back to the original URL); None when TuneIn does
+    list streams but none of them answers. Only the station id is
     forwarded: no partnerId/serial, nothing for TuneIn to monetize."""
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
     sid = q.get("id", "")
@@ -2660,7 +2833,9 @@ def _tunein_resolve(url):
         return ""
     # keep TuneIn's preference order, but direct station URLs first
     streams.sort(key=lambda it: (not it.get("is_direct"), it.get("position", 0)))
-    return _radio_deattribute(streams[0]["url"])
+    # not just the first entry: take the first one that actually answers
+    urls = [_radio_deattribute(it["url"]) for it in streams]
+    return _first_alive(urls) or None
 
 
 def _lms_play_url(url, title=""):
@@ -2669,7 +2844,12 @@ def _lms_play_url(url, title=""):
     if not (url.startswith("http://") or url.startswith("https://")):
         return {"ok": False}
     if urllib.parse.urlsplit(url).netloc in _TUNEIN_HOSTS:
-        url = _tunein_resolve(url) or url
+        direct = _tunein_resolve(url)
+        if direct is None:
+            return _UNREACHABLE
+        url = direct or url
+    elif not _stream_alive(url):
+        return _UNREACHABLE
     params = ["playlist", "play", url]
     if title:
         params.append(title)
@@ -2689,19 +2869,61 @@ def _lms_art(path):
     instead of needing the LMS web port (9000) reachable from the phone — which
     also makes artwork work over Tailscale. Accepts an LMS-relative path
     (/imageproxy/…, /plugins/…, /music/…) or an absolute http(s) URL."""
-    if path.startswith("/"):
+    if any(path.startswith(p) for p in _ART_LMS_PREFIXES):
         url = f"http://127.0.0.1:{LMS_PORT}{path}"
-    elif path.startswith("http://") or path.startswith("https://"):
+    elif _art_url_public(path):
         url = path
     else:
         return None
     if not _art_sem.acquire(timeout=10):
         return None
     try:
-        with urllib.request.urlopen(url, timeout=6) as r:
-            return r.read(), r.headers.get("Content-Type", "image/jpeg")
+        with _art_opener.open(url, timeout=6) as r:
+            ctype = r.headers.get("Content-Type", "image/jpeg")
+            # images only (an HTML answer would be served from our origin),
+            # and never more than ART_MAX bytes — an endless stream used to
+            # be read until the panel ran out of memory
+            if not ctype.lower().startswith("image/"):
+                return None
+            data = r.read(ART_MAX + 1)
+            if len(data) > ART_MAX:
+                return None
+            return data, ctype
     finally:
         _art_sem.release()
+
+
+ART_MAX = 3 * 1024 * 1024
+# LMS paths that carry artwork — not the whole LMS web interface
+_ART_LMS_PREFIXES = ("/imageproxy/", "/music/", "/plugins/", "/html/images/")
+
+
+def _art_url_public(url):
+    """True for an http(s) URL whose host resolves only to public internet
+    addresses. Without this the endpoint was an open proxy into the home
+    network: any page could make the Pi fetch the router's admin pages or
+    other devices and hand back the answer."""
+    try:
+        u = urllib.parse.urlparse(url)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        infos = socket.getaddrinfo(u.hostname, u.port or 0, proto=socket.IPPROTO_TCP)
+        return bool(infos) and all(
+            ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+    except (OSError, ValueError):
+        return False
+
+
+class _ArtRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow image redirects (CDNs use them) but only to public hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _art_url_public(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_art_opener = urllib.request.build_opener(_ArtRedirects)
 
 
 # ---------------------------------------------------------------------------
@@ -3072,7 +3294,10 @@ def _bt_ensure_output():
     reattach to the still-running BT transport.
     """
     for _ in range(10):
-        others = _alsa_playback_units(running_only=False) - {"bluealsa-aplay.service"}
+        # the audio-out bridge holds the real card permanently — it is not a
+        # competing source; counting it made this wait its full 10 s each time
+        others = _alsa_playback_units(running_only=False) - {
+            "bluealsa-aplay.service", AOUT_SERVICE + ".service"}
         if not others:
             break
         time.sleep(1)
@@ -3293,7 +3518,7 @@ def status_payload():
         "viz_tab": os.path.isfile(VIZ_CONF) and _viz_enabled(),
         "services": {
             s: _service_active(s) for s in (
-                ("bluetooth", "bluealsa", "bluealsa-aplay", "squeezelite",
+                ("bluetooth", "bt-agent", "bluealsa", "bluealsa-aplay", "squeezelite",
                  "shairport-sync", "lyrionmusicserver")
                 + (("raspotify",) if SHOW_SPOTIFY else ())
             )
@@ -3308,7 +3533,9 @@ _T_PLACEHOLDER = re.compile(r"\{\{T:(\w+)\}\}")
 
 
 def _fill(template, host_header):
-    lms_host = host_header.split(":")[0] if host_header else DEVICE_NAME
+    lms_host = host_header.split(":")[0] if host_header else ""
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", lms_host):   # goes into HTML strings
+        lms_host = _hostname_from(DEVICE_NAME)
     lms_url = f"http://{lms_host}:{LMS_PORT}/material"
     html = template
     if not SHOW_SPOTIFY:
@@ -3316,9 +3543,11 @@ def _fill(template, host_header):
     # translations first — translated strings may themselves contain {{DEVICE}} etc.
     html = _T_PLACEHOLDER.sub(lambda m: T(m.group(1)), html)
     html = html.replace("{{LANG}}", _lang)
-    html = html.replace("{{DEVICE}}", DEVICE_NAME)
+    # escaped: some of these strings are rendered as HTML by the UI, and a
+    # name saved before the stricter _name_valid may still hold markup
+    html = html.replace("{{DEVICE}}", html_mod.escape(DEVICE_NAME))
     html = html.replace("{{LMS_URL}}", lms_url)
-    html = html.replace("{{PLAYER}}", SQUEEZELITE_PLAYER)
+    html = html.replace("{{PLAYER}}", html_mod.escape(SQUEEZELITE_PLAYER))
     html = html.replace("{{PAIR_WIN}}", str(PAIR_WINDOW_SEC))
     html = html.replace("{{LMS_PORT}}", str(LMS_PORT))
     html = html.replace("{{REPO}}", REPO)
@@ -3599,18 +3828,53 @@ def _plugin_script(pid, script):
 # ---------------------------------------------------------------------------
 # HTTP handler
 # ---------------------------------------------------------------------------
+# Origins allowed to call the panel from a browser, besides the panel's own
+# pages. The Android/WebView shell loads its bundle from the app itself
+# (capacitor://localhost, http(s)://localhost) and calls the panel
+# cross-origin; a local dev server does the same. Everything else is refused:
+# the panel runs as root with no login, and with a wildcard any web page open
+# on a phone or laptop in the same network could reboot the Pi, rewrite its
+# Wi-Fi or install plugins behind the user's back. More origins (space
+# separated) can be added with PISTREAM_ALLOWED_ORIGINS.
+_LOCAL_ORIGIN = re.compile(
+    r"(capacitor|ionic|https?)://(localhost|127\.0\.0\.1)(:\d+)?", re.I)
+_EXTRA_ORIGINS = set(os.environ.get("PISTREAM_ALLOWED_ORIGINS", "").split())
+MAX_BODY = 1024 * 1024      # request body cap (JSON, shader uploads)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SynchrofazotronPanel/1.0"
+    # socket timeout: an idle or half-open connection must not hold a handler
+    # thread forever on a 512 MB device
+    timeout = 30
+
+    def _cors_origin(self):
+        """The request's Origin when it may read our responses, else None.
+        No Origin header = not a cross-origin browser request (same-origin
+        GET, the native app, curl) — nothing to grant."""
+        origin = self.headers.get("Origin", "")
+        if not origin:
+            return None
+        if _LOCAL_ORIGIN.fullmatch(origin) or origin in _EXTRA_ORIGINS:
+            return origin
+        # the panel's own pages: Origin host:port equals the Host header
+        if origin.split("://", 1)[-1].lower() == self.headers.get("Host", "").lower():
+            return origin
+        return None
+
+    def _origin_ok(self):
+        """State-changing requests: refuse a browser request from a foreign
+        origin. Browsers always send Origin on cross-origin POSTs."""
+        return not self.headers.get("Origin") or self._cors_origin() is not None
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", no_cache=False):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        # The Android/WebView shell loads the bundle from the app itself
-        # (capacitor://localhost) and calls the panel cross-origin, so every
-        # response is CORS-open. No auth yet (panel lives behind Tailscale/LAN);
-        # tightening this is tracked with the pairing work.
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         if no_cache:
             # /app ships with stable (unhashed) filenames, so make the browser
             # revalidate — otherwise a panel update would serve stale JS.
@@ -3634,18 +3898,30 @@ class Handler(BaseHTTPRequestHandler):
                        "text/plain")
 
     def _json_body(self):
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        # Always a dict: handlers call .get() on it. The length is capped —
+        # an oversized (or negative = "read to EOF") Content-Length would
+        # otherwise make the panel allocate until it is OOM-killed.
         try:
-            return json.loads(self.rfile.read(length) or b"{}")
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            return {}
+        if not 0 < length <= MAX_BODY:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length))
         except Exception:  # noqa: BLE001
             return {}
+        return data if isinstance(data, dict) else {}
 
     def do_OPTIONS(self):
         # CORS preflight for the app's JSON POSTs (Content-Type triggers it).
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -3783,9 +4059,13 @@ class Handler(BaseHTTPRequestHandler):
         return {"items": [], "error": "unknown"}
 
     def do_POST(self):
-        if self.path == "/api/pair":
-            _start_pairing()
-            self._send(200, json.dumps({"ok": True, "seconds": _pair_seconds_left()}),
+        if not self._origin_ok():
+            self._send(403, json.dumps({"ok": False, "error": "origin"}),
+                       "application/json")
+        elif self.path == "/api/pair":
+            ok = _start_pairing()
+            self._send(200, json.dumps({"ok": ok, "seconds": _pair_seconds_left(),
+                                        "message": "" if ok else T("pair_fail")}),
                        "application/json")
         elif self.path == "/api/audio/test":
             ok, message = _audio_test()
@@ -3983,6 +4263,7 @@ def main():
     if not DEV_MODE:   # the background loops only poke real system services
         _viz_restore()      # restore visualizer if we came back from an update
         _aout_reconcile()   # point the audio-out bridge at a present card
+        _pairing_reset()    # no pairing window survives a panel restart
         threading.Thread(target=_auto_trust_loop, daemon=True).start()
         if BT_AUTOCONNECT:
             threading.Thread(target=_bt_autoconnect_loop, daemon=True).start()

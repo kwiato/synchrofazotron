@@ -4,12 +4,14 @@ import { useI18n } from '../i18n.jsx';
 import { apiPost } from '../api.js';
 import { goHome, navigate, useRoute } from '../router.jsx';
 import { RingMark } from './ConsoleLogo.jsx';
+import { useToast } from './Toast.jsx';
 
 export function Header() {
   const { status, refresh } = useStatus();
   const { t, device } = useI18n();
   const route = useRoute();
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   const left = (status && status.pair_seconds_left) || 0;
   const onSettings = route === '/settings';
@@ -17,7 +19,12 @@ export function Header() {
 
   const pair = async () => {
     setBusy(true);
-    try { await apiPost('/api/pair'); } catch { /* ignore */ }
+    // say so when pairing mode did not come on (Bluetooth off, Pi unreachable)
+    // — a silent failure looks exactly like "the Pi is not visible"
+    try {
+      const r = await apiPost('/api/pair');
+      if (r && r.ok === false) toast(r.message || t('pair_fail'));
+    } catch { toast(t('pair_fail')); }
     setBusy(false);
     refresh();
   };

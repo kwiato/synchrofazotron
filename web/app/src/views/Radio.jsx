@@ -106,6 +106,15 @@ export function List({ data, loading, direct, fx, onOpen, onPlay, onPlayAll, onS
 // Plays a TuneIn-direct station: the device just gets the stream URL.
 const playUrl = (it) => apiPost('/api/lms/playurl', { url: it.url, title: it.title });
 
+// The panel answers ok:false when the play request went nowhere — say why
+// instead of leaving the user with a spinner and silence. 'unreachable' =
+// the station's stream address does not answer (stale directory entry).
+function playFailed(r, toast, t) {
+  if (!r || r.ok !== false) return;
+  pendingClear();
+  toast(t(r.error === 'unreachable' ? 'radio_unreachable' : 'radio_play_err'));
+}
+
 // kind 'browse' walks TuneIn (direct or via LMS verbs); kind 'fav' walks the
 // LMS favorites (id) — favorites always live on the device.
 function Browser({ kind }) {
@@ -159,9 +168,11 @@ function Browser({ kind }) {
   const onPlay = async (it) => {
     pendingStart();                       // feedback ring on the play button
     try {
-      if (kind === 'fav') await apiPost('/api/lms/favorites/play', { id: it.id, url: it.url || '', title: it.title || '' });
-      else if (direct) await playUrl(it);
-      else await apiPost('/api/lms/radio/play', { verb: currentVerb(), item_id: it.item_id });
+      let r;
+      if (kind === 'fav') r = await apiPost('/api/lms/favorites/play', { id: it.id, url: it.url || '', title: it.title || '' });
+      else if (direct) r = await playUrl(it);
+      else r = await apiPost('/api/lms/radio/play', { verb: currentVerb(), item_id: it.item_id });
+      playFailed(r, toast, t);
     } catch { pendingClear(); toast(t('radio_play_err')); }
   };
 
@@ -247,8 +258,10 @@ function Search() {
   const onPlay = async (it) => {
     pendingStart();                       // feedback ring on the play button
     try {
-      if (direct) await playUrl(it);
-      else await apiPost('/api/lms/radio/play', { verb: 'search', item_id: it.item_id });
+      let r;
+      if (direct) r = await playUrl(it);
+      else r = await apiPost('/api/lms/radio/play', { verb: 'search', item_id: it.item_id });
+      playFailed(r, toast, t);
     } catch { pendingClear(); toast(t('radio_play_err')); }
   };
   const onStar = async (it) => {
