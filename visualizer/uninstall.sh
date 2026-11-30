@@ -4,6 +4,16 @@
 set -euo pipefail
 
 DAC_PCM="hw:CARD=BossDAC,DEV=0"
+# The sources go back to the card the audio-out bridge was feeding — read it
+# before the bridge's config is deleted. A fixed BossDAC here left HDMI and
+# HiFiBerry boxes with every source failing to open its output.
+AOUT_ENV=/opt/pistream-visualizer/aout.env
+if [[ -f $AOUT_ENV ]]; then
+  AOUT_CARD="$(sed -n -E 's|^AOUT_CARD=([A-Za-z0-9_-]+).*|\1|p' "$AOUT_ENV" | head -n1)"
+  if [[ -n $AOUT_CARD && $AOUT_CARD != BossDAC ]]; then
+    DAC_PCM="plughw:CARD=$AOUT_CARD,DEV=0"
+  fi
+fi
 
 echo "==> Stopping and removing services"
 systemctl disable --now pistream-hdmi-watch.service 2>/dev/null || true

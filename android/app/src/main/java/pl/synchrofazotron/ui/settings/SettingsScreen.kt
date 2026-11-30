@@ -271,7 +271,14 @@ internal fun WifiCard(session: PanelSession) {
             Button(
                 enabled = !busy && ssid.isNotBlank(),
                 onClick = {
-                    scope.launch { busy = true; session.addWifi(ssid.trim(), key); ssid = ""; key = ""; reload(); busy = false }
+                    scope.launch {
+                        busy = true
+                        // keep what was typed unless the device accepted it —
+                        // a failed save must not eat the password
+                        if (session.addWifi(ssid.trim(), key)?.ok == true) { ssid = ""; key = "" }
+                        reload()
+                        busy = false
+                    }
                 },
             ) { Text(stringResource(R.string.wifi_save)) }
             OutlinedButton(
@@ -880,7 +887,20 @@ private fun UpdateCard(session: PanelSession) {
             onConfirm = {
                 confirmUpdate = false
                 running = true
-                scope.launch { session.updateRun() }
+                scope.launch {
+                    // not started (refused / no answer): do not sit on "running"
+                    if (session.updateRun()?.ok != true) { running = false; return@launch }
+                    // The panel restarts during an update, so polls fail for a
+                    // while: wait until it answers "not running" again, for at
+                    // most 15 minutes.
+                    delay(5000)
+                    repeat(180) {
+                        val st = session.updateStatus()
+                        if (st != null && !st.running) { running = false; return@launch }
+                        delay(5000)
+                    }
+                    running = false
+                }
             },
             onDismiss = { confirmUpdate = false },
         )
@@ -908,7 +928,9 @@ private fun VizCard(session: PanelSession, onOpenStudio: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.viz_enable), Modifier.weight(1f))
             Switch(
-                checked = v.active,
+                // `enabled` is what the toggle flips on the device; `active`
+                // (service running) is off whenever HDMI is unplugged
+                checked = v.enabled,
                 onCheckedChange = { scope.launch { session.vizToggle(); reload() } },
             )
         }

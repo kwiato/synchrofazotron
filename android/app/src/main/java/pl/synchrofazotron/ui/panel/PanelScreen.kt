@@ -95,7 +95,11 @@ private fun NowTab(session: PanelSession) {
     // not only while playing (otherwise the square reads as an empty void).
     val hasTrack = p?.id == "lms" && p.detail.isNotBlank() && status?.lmsPlayerId?.isNotBlank() == true
     val artUrl = if (hasTrack) {
-        val inner = "/music/current/cover.jpg?player=${status!!.lmsPlayerId}&_t=${p!!.detail}"
+        // each value encoded on its own (as the web app does): a title with a
+        // space, & or # otherwise breaks the inner URL and the cover is gone
+        val inner = "/music/current/cover.jpg?player=" +
+            URLEncoder.encode(status!!.lmsPlayerId, "UTF-8") +
+            "&_t=" + URLEncoder.encode(p!!.detail, "UTF-8")
         "${session.baseUrl}/api/lms/art?path=" + URLEncoder.encode(inner, "UTF-8")
     } else null
 
@@ -183,7 +187,9 @@ private fun VizTab(session: PanelSession, onOpenStudio: () -> Unit) {
                     Text(stringResource(R.string.tab_viz), style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (v?.installed == true) {
-                        Switch(checked = v.active, onCheckedChange = { scope.launch { session.vizToggle(); reload() } })
+                        // `enabled` is what the toggle flips on the device; `active`
+                        // (service running) is off whenever HDMI is unplugged
+                        Switch(checked = v.enabled, onCheckedChange = { scope.launch { session.vizToggle(); reload() } })
                     }
                 }
                 when {

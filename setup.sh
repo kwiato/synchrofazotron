@@ -334,9 +334,37 @@ step 2/10 "zram (zstd, 50% RAM)"
 if ! dpkg -s zram-tools >/dev/null 2>&1; then
   run "install zram-tools" apt-get install -y zram-tools
 fi
-sed -i -E 's|^#?\s*ALGO=.*|ALGO=zstd|; s|^#?\s*PERCENT=.*|PERCENT=50|' /etc/default/zramswap
-systemctl restart zramswap 2>/dev/null || true
-ok "zram active (zstd, 50% RAM)"
+# Restart only when the config really changes: restarting zramswap swaps the
+# whole box off zram first, which a loaded 512 MB Pi does not need on every
+# update run. And say "active" only when a zram swap device is really there.
+ZRAM_CONF=/etc/default/zramswap
+if ! grep -qE '^ALGO=zstd$' "$ZRAM_CONF" || ! grep -qE '^PERCENT=50$' "$ZRAM_CONF" \
+   || ! swapon --show=NAME --noheadings 2>/dev/null | grep -q zram; then
+  sed -i -E 's|^#?\s*ALGO=.*|ALGO=zstd|; s|^#?\s*PERCENT=.*|PERCENT=50|' "$ZRAM_CONF"
+  systemctl restart zramswap 2>/dev/null || true
+fi
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q zram; then
+  ok "zram active (zstd, 50% RAM)"
+else
+  warn "zram swap is not active — check: systemctl status zramswap"
+fi
+
+# Memory limits. The LMS / panel units carry MemoryMax= caps so that a runaway
+# process is killed alone instead of swap-strangling the whole box — but the
+# Raspberry Pi boots with the memory cgroup controller off (cgroup_disable=
+# memory on the kernel command line), which makes every such cap a no-op.
+CMDLINE=/boot/firmware/cmdline.txt
+[[ -f $CMDLINE ]] || CMDLINE=/boot/cmdline.txt
+if grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null; then
+  ok "memory limits enforced (memory cgroup controller on)"
+elif [[ -f $CMDLINE ]] && ! grep -q 'cgroup_enable=memory' "$CMDLINE"; then
+  cp -n "$CMDLINE" "$CMDLINE.bak-synchrofazotron"
+  sed -i -E '1 s|[[:space:]]*$| cgroup_enable=memory|' "$CMDLINE"
+  ok "memory cgroup controller enabled in ${CMDLINE##*/} (active after the reboot)"
+  REBOOT_NEEDED=1
+else
+  warn "memory cgroup controller is off — the memory caps are not enforced"
+fi
 
 # --------------------------------------------------------------------------
 step 3/10 "Players via dietpi-software (LMS, Squeezelite, Shairport, Avahi)"
@@ -613,10 +641,16 @@ SP_CONF=/usr/local/etc/shairport-sync.conf
 if [[ -f $SP_CONF ]]; then
   if grep -q 'output_device = "pistream"' "$SP_CONF"; then
     ok "shairport-sync: already routed through the visualizer tee, leaving as is"
+  elif grep -qE "^[[:space:]]*output_device = \"$OUT_PCM\";" "$SP_CONF"; then
+    ok "shairport-sync: already on $OUT_PCM"   # no restart: AirPlay keeps playing
   else
     sed -i -E "s|^([[:space:]]*)(//[[:space:]]*)?output_device = \".*\";|\1output_device = \"$OUT_PCM\";|" "$SP_CONF"
-    systemctl restart shairport-sync 2>/dev/null || true
-    ok "shairport-sync → $OUT_PCM"
+    if grep -qE "^[[:space:]]*output_device = \"$OUT_PCM\";" "$SP_CONF"; then
+      systemctl restart shairport-sync 2>/dev/null || true
+      ok "shairport-sync → $OUT_PCM"
+    else
+      warn "shairport-sync: no output_device line in $SP_CONF — set it to \"$OUT_PCM\" by hand"
+    fi
   fi
 fi
 # bluealsa-aplay (systemd override — the unit has no config file).
@@ -633,6 +667,8 @@ if [[ -f $BA_OVR ]] && grep -q pistream "$BA_OVR"; then
   else
     ok "bluealsa-aplay: already routed through the visualizer tee, leaving as is"
   fi
+elif grep -qxF "ExecStart=/usr/bin/bluealsa-aplay -S --pcm=$OUT_PCM" "$BA_OVR" 2>/dev/null; then
+  ok "bluealsa-aplay: already on $OUT_PCM"   # no restart: Bluetooth keeps playing
 else
   install -d "$(dirname "$BA_OVR")"
   cat > "$BA_OVR" <<EOF

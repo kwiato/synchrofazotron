@@ -7,7 +7,8 @@ DietPi. One box that plays everything the household throws at it:
   controlled from the Squeezer (Android) / iPeng (iOS) apps or the Material web UI
 - **AirPlay** — Shairport Sync
 - **Bluetooth A2DP** — bluez-alsa, with one-tap pairing from the web panel
-- **Spotify Connect** — raspotify (optional, off by default)
+- **Spotify Connect** — raspotify (optional; not installed by `setup.sh` —
+  install it yourself and the panel picks it up)
 - **Web control panel** — mobile page for pairing, Wi-Fi setup and play/pause,
   meant to be exposed over Tailscale ([web/README.md](web/README.md))
 - **HDMI visualizer** — cava bars on a monitor, hotplug-aware, optional
@@ -17,7 +18,7 @@ DietPi. One box that plays everything the household throws at it:
 
 - Raspberry Pi Zero 2 W (512 MB RAM)
 - InnoMaker DAC Mini HAT (PCM5122) — or plain HDMI audio as a fallback
-- DietPi Lite 64-bit (Bookworm), headless
+- DietPi Lite 64-bit (Debian Trixie; Bookworm works too), headless
 
 ## Setup from a clean DietPi
 
@@ -38,9 +39,13 @@ DietPi. One box that plays everything the household throws at it:
    |---|---|---|
    | `PISTREAM_AUDIO` | `dac` | `dac` = DAC HAT overlay, `hdmi` = on-board HDMI audio |
    | `PISTREAM_DAC_OVERLAY` | `allo-boss-dac-pcm512x-audio` | overlay for the DAC (alternative: `hifiberry-dacplus`) |
-   | `PISTREAM_VISUALIZER` | `0` | `1` = also install the HDMI visualizer |
+   | `PISTREAM_VISUALIZER` | asks | `1` = also install the HDMI visualizer, `0` = skip. Unset: the script asks on a terminal (no terminal = skip); an installed visualizer is always updated |
    | `PISTREAM_TAILSCALE` | `1` | `0` = skip Tailscale install |
    | `PISTREAM_AP_FALLBACK` | `1` | `0` = skip the setup-AP fallback (captive portal) |
+
+   The audio, DAC overlay, Tailscale and setup-AP choices are saved in
+   `/etc/synchrofazotron.conf`: a later re-run, or the panel's **Update**
+   button, keeps them. Pass the variable again to change one.
 
    Example — HDMI audio + visualizer:
 

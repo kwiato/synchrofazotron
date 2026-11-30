@@ -6,9 +6,18 @@
 > through **HDMI audio** (the monitor's jack). This file describes how to go
 > back to the DAC once a working unit is in hand.
 >
-> Note: on a fresh device `setup.sh` handles both variants
-> (`PISTREAM_AUDIO=dac|hdmi`). This file remains useful for switching an
-> already-configured device from HDMI back to a DAC.
+> Note: `setup.sh` handles both variants (`PISTREAM_AUDIO=dac|hdmi`) and
+> remembers the choice in `/etc/synchrofazotron.conf`. The short way back to
+> the DAC is therefore to re-run it with `PISTREAM_AUDIO=dac` (plus
+> `PISTREAM_DAC_OVERLAY=…` if not the default), reboot, and pick the output in
+> the panel. The manual steps below are the long way, kept for reference —
+> where they differ from what the script does today, the script wins:
+> - `setup.sh` keeps `dtparam=audio=on` in **both** modes (the vc4 HDMI audio
+>   node needs it; it does not get in the DAC's way),
+> - the default overlay is `allo-boss-dac-pcm512x-audio`,
+> - with the visualizer installed the real output card is not in
+>   `/etc/asound.conf` but in `/opt/pistream-visualizer/aout.env`
+>   (`AOUT_MODE` / `AOUT_CARD`), switched from the panel.
 
 ## 0. Hardware swap
 - Mount the working DAC HAT (flat, hammer header pressed evenly, never at an angle).
@@ -66,13 +75,16 @@ speaker-test -c2 -twav        # test on the DAC
 
 ## 4. Point the players at the DAC
 - **Squeezelite**: `/etc/default/squeezelite` → the `-o` parameter to the DAC
-  card (e.g. `SQUEEZELITE_OUTPUT_DEVICE=hw:CARD=sndrpihifiberry` — confirm the
-  name with `aplay -l`), then `systemctl restart squeezelite`.
+  card: `-o hw:CARD=…` inside the `ARGS='…'` line (DietPi), or
+  `SL_SOUNDCARD="hw:CARD=…"` (Debian package) — confirm the card name with
+  `aplay -l`, then `systemctl restart squeezelite`.
 - **Shairport-Sync**: `/etc/shairport-sync.conf` → `alsa { output_device = "hw:0"; }` to the DAC card.
 - **Raspotify**: `/etc/raspotify/conf` → `LIBRESPOT_DEVICE` to the DAC card.
 - **bluealsa** (if BT): redirect the output to the DAC card.
 - (If the visualizer is installed, the players target `pistream` instead —
-  update `pistream_dac` in `/etc/asound.conf` rather than the players.)
+  leave them alone and switch the output card in the panel, or in
+  `/opt/pistream-visualizer/aout.env`, then
+  `systemctl restart pistream-aout`.)
 
 ## 5. Note from the InnoMaker manual
 - Disable the Wi-Fi hotspot / weigh Wi-Fi against interference — the RCA/3.5mm

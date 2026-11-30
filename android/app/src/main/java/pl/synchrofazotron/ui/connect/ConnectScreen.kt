@@ -70,7 +70,11 @@ fun ConnectScreen(
 
     val known by store.knownDevices.collectAsStateWithLifecycle(initialValue = emptyList())
     val discovery = remember { PanelDiscovery(context) }
-    val discovered by discovery.watch().collectAsStateWithLifecycle(initialValue = emptyList())
+    // remembered: watch() returns a new flow each call, and a new flow on every
+    // recomposition (each keystroke in the address field) restarted mDNS
+    // discovery from an empty list
+    val discoveredFlow = remember(discovery) { discovery.watch() }
+    val discovered by discoveredFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     // a discovered device already on the saved list would render twice
     val fresh = discovered.filter { d -> known.none { it.url == d.url } }
 
