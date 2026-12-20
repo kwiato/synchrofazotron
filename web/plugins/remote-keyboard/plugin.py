@@ -8,12 +8,19 @@ report releases everything. Codes are USB HID usages, layout-independent — the
 layout Windows has active decides which (modifier, code) pair makes which
 character, hence the layout setting.
 
+A second HID function, /dev/hidg1, is a System Control device: one-byte
+reports with bit 0 = Power Down, bit 1 = Sleep, bit 2 = Wake Up — what the
+power and sleep keys of a PC keyboard send. The PC's OS decides what happens
+(Linux: logind / the desktop's power settings; Windows: Power Options).
+
 State: plugins-data/remote-keyboard/config.json = {"layout": "pl"|"us"}.
 API (under /api/p/remote-keyboard):
-  GET  /state  -> {status: ready|no_pc|reboot|no_gadget|sandbox, layout, udc}
+  GET  /state  -> {status: ready|no_pc|reboot|no_gadget|sandbox, layout, udc,
+                   power: whether /dev/hidg1 exists}
   POST /type   {text}          -> {ok, message, typed, skipped}
   POST /key    {key, mods: []} -> {ok, message}
   POST /config {layout}        -> {ok, message, layout}
+  POST /power  {action: sleep|poweroff} -> {ok, message}
 """
 import glob
 import json
@@ -23,6 +30,9 @@ import threading
 import time
 
 DEV = "/dev/hidg0"
+POWER_DEV = "/dev/hidg1"
+POWER_BITS = {"poweroff": 0x01, "sleep": 0x02}   # report bits, see hid-gadget.sh
+POWER_HOLD = 0.1      # seconds the power/sleep key stays pressed
 UDC_STATE = "/sys/class/udc/*/state"
 BOOT_CFGS = ("/boot/firmware/config.txt", "/boot/config.txt")
 OVERLAY = "dtoverlay=dwc2,dr_mode=peripheral"
@@ -155,10 +165,10 @@ class _NoHost(Exception):
     """The PC is not taking reports (cable, PC off, not enumerated)."""
 
 
-def _open():
+def _open(dev=DEV):
     # Non-blocking + select: a blocking write on an un-polled endpoint would
     # hang the panel's request thread for good.
-    return os.open(DEV, os.O_RDWR | os.O_NONBLOCK)
+    return os.open(dev, os.O_RDWR | os.O_NONBLOCK)
 
 
 def _write(fd, report):
@@ -211,6 +221,23 @@ def _send_key(key, mods):
             os.close(fd)
 
 
+def _send_power(action):
+    """Press and release the power or sleep key. The release may find the PC
+    already going down (it acts on the press), so a release the PC no longer
+    takes still counts as sent."""
+    with _lock:
+        fd = _open(POWER_DEV)
+        try:
+            _write(fd, bytes([POWER_BITS[action]]))
+            time.sleep(POWER_HOLD)
+            try:
+                _write(fd, bytes(1))
+            except (_NoHost, OSError):
+                pass
+        finally:
+            os.close(fd)
+
+
 def _guarded(fn):
     """Run a HID action, turning the usual failures into {ok: False} answers."""
     if _ctx["dev"]:
@@ -232,7 +259,8 @@ def _guarded(fn):
 def handle(method, path, body, query):
     cfg = _config()
     if method == "GET" and path == "/state":
-        return {"status": _status(), "udc": _udc_state(), **cfg}
+        return {"status": _status(), "udc": _udc_state(),
+                "power": _ctx["dev"] or os.path.exists(POWER_DEV), **cfg}
 
     if method == "POST" and path == "/type":
         text = body.get("text", "")
@@ -268,4 +296,17 @@ def handle(method, path, body, query):
         cfg = {"layout": layout}
         _save(cfg)
         return {"ok": True, "message": "saved", **cfg}
+
+    if method == "POST" and path == "/power":
+        action = str(body.get("action", "")).lower()
+        if action not in POWER_BITS:
+            return {"ok": False, "message": "bad_key"}
+
+        def go():
+            if not os.path.exists(POWER_DEV):
+                return {"ok": False, "message": "no_power_dev"}
+            _send_power(action)
+            _ctx["log"](f"power key: {action}")
+            return {"ok": True, "message": "power_" + action}
+        return _guarded(go)
     return None

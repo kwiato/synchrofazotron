@@ -2,7 +2,11 @@
 // from the panel's runtime SDK (window.sfz, see web/app/src/plugins.js).
 // Props from the panel: plugin (manifest), t (plugin strings in the panel's
 // language), api ({get, post, path} scoped to /api/p/pc).
-const { html, hooks: { useEffect, useState }, useApi, useToast, Collapsible } = window.sfz;
+// Sleep / Shut down live here, next to Wake, but the keys go out through the
+// remote-keyboard plugin's USB gadget (POST /api/p/remote-keyboard/power):
+// without that plugin the card only says what is missing.
+const { html, hooks: { useEffect, useState }, useApi, useToast, Collapsible, pluginApi } = window.sfz;
+const kbApi = pluginApi('remote-keyboard');
 
 export function SettingsCard({ t, api }) {
   const toast = useToast();
@@ -12,6 +16,10 @@ export function SettingsCard({ t, api }) {
   const [mac, setMac] = useState('');
   const [host, setHost] = useState('');
   const [msg, setMsg] = useState('');
+  const [ask, setAsk] = useState(null);   // 'sleep' | 'poweroff' waiting for confirmation
+  const [plugins] = useApi('/api/plugins', 15000);
+  const hasKb = !!(plugins && (plugins.plugins || []).some((p) => p.id === 'remote-keyboard'));
+  const [kb, kbReload] = useApi(kbApi.path('/state'), 5000);
 
   // First state load fills the form; later polls must not clobber typing.
   useEffect(() => {
@@ -26,6 +34,17 @@ export function SettingsCard({ t, api }) {
     } catch { toast('✕'); }
     setBusy(false);
     reload();
+  };
+
+  const power = async (action) => {
+    setAsk(null);
+    setBusy(true);
+    try {
+      const j = await kbApi.post('/power', { action });
+      toast(t(j.message || 'write_fail'));
+    } catch { toast('✕'); }
+    setBusy(false);
+    kbReload();
   };
 
   const save = async () => {
@@ -46,6 +65,15 @@ export function SettingsCard({ t, api }) {
     ? new Date(st.last_wake * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : '';
 
+  // Power keys: usable once the keyboard plugin answers with a ready gadget
+  // that has the System Control device (/dev/hidg1, remote-keyboard 0.2+).
+  const kbStatus = kb ? kb.status : null;
+  const kbOk = hasKb && kb && kb.power && (kbStatus === 'ready' || kbStatus === 'sandbox');
+  let powerHint = '';
+  if (plugins && !hasKb) powerHint = t('power_needs_kb');
+  else if (hasKb && kb && !kb.power) powerHint = t('no_power_dev');
+  else if (hasKb && kb && !kbOk) powerHint = t(kbStatus);
+
   return html`
     <div class="card">
       <div class="card-head">
@@ -57,6 +85,12 @@ export function SettingsCard({ t, api }) {
         ${busy ? t('waking') : t('wake')}
       </button>
       ${!hasMac && st && html`<p class="muted small">${t('no_mac')}</p>`}
+      ${hasKb && html`
+        <div class="prow">
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('sleep')}>⏾ ${t('sleep')}</button>
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('poweroff')}>⏻ ${t('poweroff')}</button>
+        </div>`}
+      ${powerHint && html`<p class="muted small">${powerHint}</p>`}
       ${last && html`<p class="muted small">${t('last_wake')}: ${last}</p>`}
       <button class="btn sec" onClick=${() => { setEdit(!edit); setMsg(''); }}>
         ${st && st.mac ? html`<code>${st.mac}</code>` : t('mac')} ${edit ? '▴' : '▾'}
@@ -73,5 +107,15 @@ export function SettingsCard({ t, api }) {
         <button class="btn" disabled=${busy} onClick=${save}>${t('save')}</button>
         ${msg && html`<p class="muted">${msg}</p>`}
       <//>
+
+      ${ask && html`
+        <div class="overlay open" onClick=${(e) => e.target === e.currentTarget && setAsk(null)}>
+          <div class="modal">
+            <h2><i class="ico ico-power"></i> ${t('confirm_' + ask)}</h2>
+            <p class="muted">${t('power_note')}</p>
+            <button class="btn" disabled=${busy} onClick=${() => power(ask)}>${t(ask)}</button>
+            <button class="btn sec" onClick=${() => setAsk(null)}>${t('cancel')}</button>
+          </div>
+        </div>`}
     </div>`;
 }

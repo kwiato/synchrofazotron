@@ -18,6 +18,13 @@ curl -fsSL https://raw.githubusercontent.com/kwiato/synchrofazotron/main/web/plu
 runs as a transient systemd unit (`synchrofazotron-plugin`) and restarts the
 panel at the end.
 
+Updates ride on the device update (**Settings → Updates**, i.e. `setup.sh`):
+after the panel it runs `install.sh` again for every installed plugin whose
+`version` in the repo differs from the installed `plugin.json`, and the
+panel's update check reports such a plugin as an available update. So **bump
+`version` in `plugin.json` and `index.json` together** whenever a plugin
+changes, or the devices never pick the change up.
+
 In a repo checkout the panel (`python web/pistream_panel.py`, sandbox mode)
 loads `web/plugins/*` straight from the tree, so a plugin can be developed
 with the same edit-and-refresh loop as the rest of the UI (`ui.js` is read
@@ -125,7 +132,8 @@ something new.
 Copy `pc/install.sh` — it downloads the plugin's files from GitHub (or uses
 the folder it runs from), installs them under `/opt/pistream-panel/plugins/<id>`
 and restarts `pistream-panel.service`. Anything system-level the plugin needs
-(a package, a kernel overlay, a service) goes here too, idempotently.
+(a package, a kernel overlay, a service) goes here too, idempotently: it
+runs again on every version bump.
 `uninstall.sh` undoes it, keeps `plugins-data/<id>` unless `--purge`.
 
 ### index.json

@@ -2503,6 +2503,16 @@ def _update_check():
                 local = b""
             if remote != local:
                 return {"ok": True, "update_available": True}
+        # an installed plugin with another version in the repo: setup.sh
+        # (the update) reinstalls it, so it counts as an update too
+        cat = _plugins_catalog()
+        if cat["ok"]:
+            want = {c.get("id"): str(c.get("version", "")) for c in cat["plugins"]
+                    if isinstance(c, dict)}
+            for pid, entry in _plugins.items():
+                have = str(entry["manifest"].get("version", ""))
+                if want.get(pid) and want[pid] != have:
+                    return {"ok": True, "update_available": True}
         return {"ok": True, "update_available": False}
     except Exception:  # noqa: BLE001
         return {"ok": False}

@@ -1,10 +1,10 @@
 {
   "id": "remote-keyboard",
   "name": "Remote Keyboard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": {
-    "en": "Type on the PC from the panel: the device becomes a USB keyboard (HID gadget) plugged into the computer.",
-    "pl": "Pisanie na komputerze z panelu: urządzenie udaje klawiaturę USB (HID gadget) wpiętą do komputera."
+    "en": "Type on the PC from the panel: the device becomes a USB keyboard (HID gadget) plugged into the computer. Also gives the PC card its Sleep and Shut down buttons.",
+    "pl": "Pisanie na komputerze z panelu: urządzenie udaje klawiaturę USB (HID gadget) wpiętą do komputera. Daje też karcie PC przyciski Uśpij i Wyłącz."
   },
   "ui": { "settings": true },
   "i18n": {

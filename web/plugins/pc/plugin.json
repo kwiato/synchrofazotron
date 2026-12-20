@@ -1,10 +1,10 @@
 {
   "id": "pc",
   "name": "PC",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": {
-    "en": "Wake a PC on the LAN (Wake-on-LAN magic packet) and see whether it is up.",
-    "pl": "Budzi komputer w sieci lokalnej (magic packet Wake-on-LAN) i pokazuje, czy już wstał."
+    "en": "Wake a PC on the LAN (Wake-on-LAN), see whether it is up, and with Remote Keyboard put it to sleep or shut it down.",
+    "pl": "Budzi komputer w sieci lokalnej (Wake-on-LAN), pokazuje, czy już wstał, a z wtyczką Zdalna klawiatura usypia go i wyłącza."
   },
   "ui": { "settings": true },
   "i18n": {
@@ -26,7 +26,22 @@
       "saved": "Saved.",
       "bad_mac": "That does not look like a MAC address.",
       "last_wake": "Last wake",
-      "sandbox": "Sandbox mode: no packet was sent."
+      "sandbox": "Sandbox mode: no packet was sent.",
+      "sleep": "Sleep",
+      "poweroff": "Shut down",
+      "cancel": "Cancel",
+      "confirm_sleep": "Put the PC to sleep?",
+      "confirm_poweroff": "Shut the PC down? Unsaved work may be lost.",
+      "power_note": "Sent as the sleep and power keys of a USB keyboard. What they do depends on the PC's power settings (on KDE the power key may open the logout screen instead of shutting down).",
+      "power_sleep": "Sleep key sent.",
+      "power_poweroff": "Power key sent.",
+      "power_needs_kb": "Sleep and Shut down need the Remote Keyboard plugin (the device plugged into the PC's USB port).",
+      "no_power_dev": "The power keys device is missing: update the device (Settings → Updates) or reboot it once.",
+      "no_pc": "The PC does not see the keyboard (cable, or the PC is off).",
+      "reboot": "Reboot the device once to activate the USB gadget.",
+      "no_gadget": "The Remote Keyboard gadget is not set up: reinstall that plugin.",
+      "write_fail": "Could not write to the keyboard device.",
+      "bad_key": "Unknown action."
     },
     "pl": {
       "head": "PC",
@@ -46,7 +61,22 @@
       "saved": "Zapisano.",
       "bad_mac": "To nie wygląda na adres MAC.",
       "last_wake": "Ostatnie budzenie",
-      "sandbox": "Tryb sandbox: pakiet nie został wysłany."
+      "sandbox": "Tryb sandbox: pakiet nie został wysłany.",
+      "sleep": "Uśpij",
+      "poweroff": "Wyłącz",
+      "cancel": "Anuluj",
+      "confirm_sleep": "Uśpić komputer?",
+      "confirm_poweroff": "Wyłączyć komputer? Niezapisana praca może przepaść.",
+      "power_note": "Wysyłane jako klawisze uśpienia i zasilania klawiatury USB. Co zrobią, zależy od ustawień zasilania na komputerze (w KDE klawisz zasilania może otworzyć ekran wylogowania zamiast wyłączyć).",
+      "power_sleep": "Wysłano klawisz uśpienia.",
+      "power_poweroff": "Wysłano klawisz zasilania.",
+      "power_needs_kb": "Uśpij i Wyłącz wymagają wtyczki Zdalna klawiatura (urządzenie wpięte w port USB komputera).",
+      "no_power_dev": "Brak urządzenia klawiszy zasilania: zaktualizuj urządzenie (Ustawienia → Aktualizacje) albo zrestartuj je raz.",
+      "no_pc": "Komputer nie widzi klawiatury (kabel albo komputer wyłączony).",
+      "reboot": "Zrestartuj urządzenie raz, żeby włączyć gadżet USB.",
+      "no_gadget": "Gadżet Zdalnej klawiatury nie jest skonfigurowany: zainstaluj tę wtyczkę ponownie.",
+      "write_fail": "Nie udało się zapisać do urządzenia klawiatury.",
+      "bad_key": "Nieznana akcja."
     }
   }
 }

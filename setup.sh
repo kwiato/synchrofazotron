@@ -692,6 +692,42 @@ else
     bash -c "set -euo pipefail; curl -fsSL --retry 5 --retry-delay 2 '$RAW/web/install.sh' | bash"
 fi
 
+# Panel plugins (Settings → Plugins): each installed one whose version in the
+# repo differs runs its own install.sh again, so "Update" covers them too
+# (a plugin may own more than its files, e.g. remote-keyboard's USB gadget).
+plugin_version() {  # plugin_version < plugin.json -> its "version", or ""
+  python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("version", ""))
+except Exception: print("")'
+}
+for PJ in /opt/pistream-panel/plugins/*/plugin.json; do
+  [[ -f $PJ ]] || continue
+  PID="$(basename "$(dirname "$PJ")")"
+  HAVE="$(plugin_version <"$PJ")"
+  if [[ $LOCAL == 1 ]]; then
+    if [[ ! -f "$SRC_DIR/web/plugins/$PID/install.sh" ]]; then
+      warn "plugin $PID: not in the repo, left as is"; continue
+    fi
+    WANT="$(plugin_version <"$SRC_DIR/web/plugins/$PID/plugin.json")"
+  else
+    WANT="$(curl -fsSL --retry 3 "$RAW/web/plugins/$PID/plugin.json" 2>/dev/null | plugin_version || true)"
+  fi
+  if [[ -z $WANT ]]; then
+    warn "plugin $PID: no version from the repo, left as is"; continue
+  fi
+  if [[ $WANT == "$HAVE" ]]; then
+    ok "plugin $PID $HAVE: up to date"; continue
+  fi
+  if [[ $LOCAL == 1 ]]; then
+    run -w "plugin $PID $HAVE → $WANT" bash "$SRC_DIR/web/plugins/$PID/install.sh" \
+      || warn "plugin $PID: update failed (see $LOG)"
+  else
+    run -w "plugin $PID $HAVE → $WANT" \
+      bash -c "set -euo pipefail; curl -fsSL --retry 5 --retry-delay 2 '$RAW/web/plugins/$PID/install.sh' | bash" \
+      || warn "plugin $PID: update failed (see $LOG)"
+  fi
+done
+
 # --------------------------------------------------------------------------
 step 8/10 "Tailscale"
 # --------------------------------------------------------------------------
