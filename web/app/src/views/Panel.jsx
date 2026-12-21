@@ -11,32 +11,40 @@ import { Tabs } from '../components/Tabs.jsx';
 import { EmptyState } from '../components/EmptyState.jsx';
 import { RadioTab } from './Radio.jsx';
 import { TidalTab } from './Tidal.jsx';
+import { usePlugins, pluginApi, pluginT } from '../plugins.js';
 
 // Main view: the Now / Radio / TIDAL / Visualizer tabs. TIDAL and the
 // visualizer are dynamic (tidal_tab/viz_tab in /api/status): TIDAL appears
 // once an account is connected, the visualizer hides while it is off (its
-// switch stays available in settings → customize).
+// switch stays available in settings → customize). Plugins with "ui": {"tab":
+// true} add their own tab (id 'p-<plugin id>', rendered by the plugin's
+// ui.js → PanelTab) after TIDAL.
 const TABS = new Set(['now', 'radio', 'tidal', 'viz']);
+const isTab = (s) => TABS.has(s) || /^p-[a-z][a-z0-9-]*$/.test(s || '');
 const LABELS = { now: 'tab_now', radio: 'tab_radio', tidal: 'tab_tidal', viz: 'tab_viz' };
 
 export function Panel() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { status } = useStatus();
+  const [plugins] = usePlugins(60000);
+  const ptabs = ((plugins && plugins.plugins) || [])
+    .filter((p) => !p.error && p.ui && p.ui.tab && p.mod && p.mod.PanelTab);
   const [tab, setTab] = useState(() => {
-    try { const s = localStorage.getItem('paneltab'); return TABS.has(s) ? s : 'now'; }
+    try { const s = localStorage.getItem('paneltab'); return isTab(s) ? s : 'now'; }
     catch { return 'now'; }
   });
   const order = ['now', 'radio',
                  ...(status && status.tidal_tab ? ['tidal'] : []),
+                 ...ptabs.map((p) => 'p-' + p.id),
                  ...(!status || status.viz_tab !== false ? ['viz'] : [])];
   const pick = (name) => {
     setTab(name);
     try { localStorage.setItem('paneltab', name); } catch { /* ignore */ }
   };
   // the active tab can vanish under us (viz switched off, TIDAL disconnected)
-  // — but only judge that once the status actually arrived
+  // — but only judge that once the status (and the plugin list) arrived
   useEffect(() => {
-    if (status && !order.includes(tab)) setTab('now');
+    if (status && plugins && !order.includes(tab)) setTab('now');
   }, [status, order.join(','), tab]);
   // the homepage gesture (logo / player bar) — goHome() already persisted it
   useEffect(() => {
@@ -54,11 +62,17 @@ export function Panel() {
   return (
     <div class="swipe-col" {...swipe}>
       <Tabs active={tab} onChange={pick}
-            items={order.map((id) => ({ id, label: t(LABELS[id]) }))} />
+            items={order.map((id) => {
+              const pl = id.startsWith('p-') && ptabs.find((p) => 'p-' + p.id === id);
+              return { id, label: pl ? pluginT(pl, lang)('tab') : t(LABELS[id]) };
+            })} />
       {tab === 'now' && <NowTab />}
       {tab === 'radio' && <RadioTab />}
       {tab === 'tidal' && <TidalTab />}
       {tab === 'viz' && <VizTab />}
+      {ptabs.filter((p) => tab === 'p-' + p.id).map((p) => (
+        <p.mod.PanelTab key={p.id} plugin={p} t={pluginT(p, lang)} api={pluginApi(p.id)} />
+      ))}
     </div>
   );
 }

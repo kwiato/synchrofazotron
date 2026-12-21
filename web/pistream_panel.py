@@ -3746,7 +3746,10 @@ def _plugin_ctx(pid, pdir):
     data_dir = os.path.join(PLUGINS_DATA, pid)
     return {"id": pid, "dir": pdir, "data_dir": data_dir, "dev": DEV_MODE,
             "run": _run, "lang": lambda: _lang,
-            "log": lambda msg: print(f"[plugin {pid}] {msg}", flush=True)}
+            "log": lambda msg: print(f"[plugin {pid}] {msg}", flush=True),
+            # this device's LMS player: lms(["playlist", "play", url, title])
+            # (raises when LMS is down — catch it and answer ok:false)
+            "lms": lambda params: _lms_request([_lms_pid(), list(params)])}
 
 
 def _plugins_load():
@@ -3810,6 +3813,8 @@ def _plugin_call(pid, method, sub, body, query):
     except Exception as e:  # noqa: BLE001 — surface it, keep the panel alive
         print(f"[plugin {pid}] {method} {sub}: {type(e).__name__}: {e}", flush=True)
         return 500, {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if isinstance(res, tuple) and len(res) == 3:
+        return int(res[0]), res      # raw: (status, bytes, content type), e.g. a cover
     if isinstance(res, tuple) and len(res) == 2:
         return int(res[0]), res[1]
     if res is None:
@@ -4100,6 +4105,9 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         body = self._json_body() if method == "POST" else {}
         code, payload = _plugin_call(pid, method, sub, body, query)
+        if isinstance(payload, tuple):        # raw bytes from the plugin (images)
+            self._send(code, payload[1], payload[2])
+            return
         self._send(code, json.dumps(payload), "application/json", no_cache=True)
 
     def _lms_get(self):

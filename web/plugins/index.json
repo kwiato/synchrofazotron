@@ -16,5 +16,14 @@
       "en": "Type on the PC from the panel: the device becomes a USB keyboard (HID gadget) plugged into the computer. Also gives the PC card its Sleep and Shut down buttons.",
       "pl": "Pisanie na komputerze z panelu: urządzenie udaje klawiaturę USB (HID gadget) wpiętą do komputera. Daje też karcie PC przyciski Uśpij i Wyłącz."
     }
+  },
+  {
+    "id": "jellyfin",
+    "name": "Jellyfin",
+    "version": "0.1.0",
+    "description": {
+      "en": "Music from your Jellyfin server: browse artists, albums and playlists, search, and play through this device (LMS). Original FLAC or MP3 320.",
+      "pl": "Muzyka z Twojego serwera Jellyfin: wykonawcy, albumy, playlisty i wyszukiwarka, odtwarzane przez to urządzenie (LMS). Oryginalny FLAC albo MP3 320."
+    }
   }
 ]

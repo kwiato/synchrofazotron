@@ -13,6 +13,10 @@ import { Tabs } from './components/Tabs.jsx';
 import { Droplet } from './components/Droplet.jsx';
 import { Modal } from './components/Modal.jsx';
 import { askConfirm } from './confirm.js';
+import { List, BackSlot, navKey } from './views/Radio.jsx';
+import { pendingStart, pendingClear } from './pending.js';
+import { radioFx } from './prefs.js';
+import { navigate } from './router.jsx';
 
 // Plugins: optional features the device installs into plugins/<id>/ next to
 // the panel (see web/plugins/README.md). The bundle is prebuilt and the Pi has
@@ -82,6 +86,11 @@ export function installSdk() {
     h, Fragment, html, hooks,
     apiGet, apiPost, apiUrl, useApi, useI18n, useToast,
     Collapsible, CardHead, EmptyState, Tabs, Droplet, Modal, askConfirm,
+    // the Radio/TIDAL browser pieces, for a plugin's PanelTab: the list
+    // ({items:[{title, icon, browsable, playable, playall, item_id}]}, pass
+    // `direct` with absolute icon URLs), its back button and slide-in key,
+    // the play button's pending ring and the smooth-loading pref
+    List, BackSlot, navKey, pendingStart, pendingClear, radioFx, navigate,
     pluginApi, pluginT,
   });
 }

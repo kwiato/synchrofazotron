@@ -59,8 +59,11 @@ web/plugins/<id>/
 ```
 
 - `ui.settings` — the plugin renders a card in Settings → Plugins (`ui.js`
-  exports `SettingsCard`). More placements (a Panel tab) can be added later
-  the same way.
+  exports `SettingsCard`).
+- `ui.tab` — the plugin adds a tab to the main screen, after TIDAL (`ui.js`
+  exports `PanelTab`, same props as `SettingsCard`; its label is the
+  plugin's `tab` string). The SDK carries the Radio/TIDAL list for it
+  (`List`, `BackSlot`, `navKey`, `pendingStart`, `pendingClear`, `radioFx`).
 - `i18n` — the plugin's own strings, `en` is the fallback. They travel with
   the manifest, so the UI needs no extra request.
 - `version` — cache-buster for `ui.js` (bump it when the UI changes).
@@ -72,12 +75,15 @@ def setup(ctx):            # once at boot; ctx is a dict:
     ...                    #   id, dir (plugin folder), data_dir (state folder),
                            #   dev (sandbox mode?), run(cmd) (the panel's _run —
                            #   a no-op in sandbox), lang() (current UI language),
-                           #   log(msg)
+                           #   log(msg), lms(params) (a command to this device's
+                           #   LMS player, e.g. ["playlist", "play", url, title])
 
 def handle(method, path, body, query):
     # every /api/p/<id>/<path> request: method "GET"/"POST", path with a
     # leading slash ("/state"), body = parsed JSON (POST), query = dict.
-    # Return a JSON-able dict (200), a (status, dict) tuple, or None (404).
+    # Return a JSON-able dict (200), a (status, dict) tuple, a
+    # (status, bytes, content_type) tuple for raw data such as an image,
+    # or None (404).
     ...
 ```
 
@@ -162,6 +168,7 @@ section: `web/app/src/views/settings/PluginsSection.jsx`.
 | id | What |
 |---|---|
 | [`pc`](pc/) | Wake-on-LAN for a PC on the LAN + up/down check (from [pimote](https://github.com/kwiato/pimote)) |
+| [`jellyfin`](jellyfin/) | Music from a Jellyfin server: a Panel tab to browse, search and play through LMS |
 | [`remote-keyboard`](remote-keyboard/) | USB HID keyboard for the PC: type text, Backspace/Enter, arrows/Esc/Del (from pimote's keyboard half) |
 
 `Modal` and `askConfirm` arrived with the panel of 2026-12-21. A plugin that
