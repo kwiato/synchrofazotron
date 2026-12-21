@@ -439,6 +439,11 @@ code {
 .iconbtn .ico {
   transition: transform 0.25s;
 }
+.iconbtn.bgwork .spinner {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+}
 .iconbtn:disabled {
   opacity: 0.6;
   cursor: default;
