@@ -881,6 +881,9 @@ pre {
   opacity: 0;
   transform: translateY(-22px) scale(.5);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .32);
+  pointer-events: none;                    // an invisible dot must not eat taps on the header
+  // the open pinned pill is dismissed by a tap or a swipe (Droplet.jsx)
+  &.open:not(.droplet-inline) { pointer-events: auto; cursor: pointer; touch-action: none; user-select: none; }
   will-change: width, height, transform, background-color;
   transition:
     width .46s cubic-bezier(.34, 1.42, .5, 1),

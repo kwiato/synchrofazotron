@@ -9,7 +9,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 // div that reserves the height with a quick grow, then the droplet morphs in
 // its centre; otherwise it's pinned centered at the top. `timeout` (ms) auto-
 // hides a resolved (non-spinner) state; any content change re-opens it.
-// Styles: ui/style.scss.
+// The pinned pill can be dismissed by the user — a tap, or a swipe up or to
+// the side (it follows the finger) — since it sits over the header menu; it
+// comes back when its content changes or `nonce` does (the same message fired
+// again). Styles: ui/style.scss.
 
 const ICONS = {
   check: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="draw" d="M4 12.5 L10 18 L20 6"/></svg>',
@@ -58,7 +61,7 @@ function spawnRipple(el, tone) {
 }
 
 export function Droplet({ open, text, tone, icon = 'check', spinner = false,
-                          inline = false, timeout = 0 }) {
+                          inline = false, timeout = 0, nonce = 0 }) {
   const elRef = useRef(null);
   const slotRef = useRef(null);
   const iconRef = useRef(null);
@@ -68,13 +71,14 @@ export function Droplet({ open, text, tone, icon = 'check', spinner = false,
 
   // auto-hide a settled state after `timeout`; new content re-arms and re-opens
   const [expired, setExpired] = useState(false);
-  useEffect(() => { setExpired(false); }, [open, text, tone, icon, spinner]);
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => { setExpired(false); setDismissed(false); }, [open, text, tone, icon, spinner, nonce]);
   useEffect(() => {
     if (!timeout || !open || spinner) return undefined;
     const id = setTimeout(() => setExpired(true), timeout);
     return () => clearTimeout(id);
   }, [timeout, open, spinner, text, tone, icon]);
-  const shown = open && !expired;
+  const shown = open && !expired && !dismissed;
 
   const maxBox = () => (slotRef.current ? slotRef.current.clientWidth : 0);
 
@@ -104,6 +108,7 @@ export function Droplet({ open, text, tone, icon = 'check', spinner = false,
     if (shown && !opened.current) {
       opened.current = true;
       el.classList.remove('leaving', 'sinking');
+      el.style.translate = ''; el.style.opacity = '';     // back after a swipe-away
       const m = measure(el, maxBox());
       el.style.setProperty('--droplet-w', m.w + 'px');
       el.style.setProperty('--droplet-h', H + 'px');          // sideways first…
@@ -132,6 +137,7 @@ export function Droplet({ open, text, tone, icon = 'check', spinner = false,
         el.classList.add('sinking');
         timers.current.push(setTimeout(() => {
           el.classList.remove('active', 'leaving', 'sinking', 'multi');
+          el.style.translate = ''; el.style.opacity = '';   // reset a swipe-away
           if (slot) slot.classList.remove('grown');
         }, 520));
       }, 300));
@@ -140,8 +146,48 @@ export function Droplet({ open, text, tone, icon = 'check', spinner = false,
 
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
 
+  // Swipe / tap to dismiss (pinned pill only). Upward and sideways moves follow
+  // the finger and fade it; past DISMISS px, or a plain tap, it goes away from
+  // where it was let go. A short drag back springs home.
+  const drag = useRef(null);
+  const DISMISS = 36;
+  const onDown = (e) => {
+    if (inline || !elRef.current.classList.contains('open')) return;
+    drag.current = { x: e.clientX, y: e.clientY, moved: false };
+    elRef.current.setPointerCapture(e.pointerId);
+    elRef.current.style.transition = 'none';
+  };
+  const onMove = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x;
+    const dy = Math.min(0, e.clientY - d.y);            // downwards does nothing
+    if (Math.abs(dx) > 4 || dy < -4) d.moved = true;
+    const el = elRef.current;
+    el.style.translate = `${dx}px ${dy}px`;
+    el.style.opacity = String(Math.max(0.2, 1 - Math.hypot(dx, dy) / 140));
+  };
+  const onUp = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    const el = elRef.current;
+    el.style.transition = '';
+    const dx = e.clientX - d.x;
+    const dy = Math.min(0, e.clientY - d.y);
+    if (!d.moved || Math.hypot(dx, dy) > DISMISS) {
+      setDismissed(true);
+    } else {                                            // not far enough: back home
+      el.style.transition = 'translate .2s ease, opacity .2s ease';
+      el.style.translate = ''; el.style.opacity = '';
+      setTimeout(() => { el.style.transition = ''; }, 220);
+    }
+  };
+
   const pill = (
-    <div class={'droplet' + (inline ? ' droplet-inline' : '')} ref={elRef} data-tone={tone || ''}>
+    <div class={'droplet' + (inline ? ' droplet-inline' : '')} ref={elRef} data-tone={tone || ''}
+         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
+         onPointerCancel={onUp}>
       <div class="droplet-inner">
         <span class="droplet-spin"><span class="spinner"></span></span>
         <span class="droplet-icon" ref={iconRef}></span>

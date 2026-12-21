@@ -12,12 +12,12 @@ const ToastContext = createContext(() => {});
 const ICON = { good: 'check', danger: 'x', warn: 'dot' };
 
 export function ToastProvider({ children }) {
-  const [msg, setMsg] = useState({ text: '', tone: '' });
+  const [msg, setMsg] = useState({ text: '', tone: '', n: 0 });
   const [open, setOpen] = useState(false);
   const timer = useRef(null);
 
   const toast = (text, tone = '') => {
-    setMsg({ text: String(text || ''), tone });
+    setMsg((m) => ({ text: String(text || ''), tone, n: m.n + 1 }));
     setOpen(true);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setOpen(false), 4000);
@@ -27,7 +27,7 @@ export function ToastProvider({ children }) {
     <ToastContext.Provider value={toast}>
       {children}
       <Droplet open={open && !!msg.text} text={msg.text} tone={msg.tone}
-               icon={ICON[msg.tone] || 'dot'} />
+               icon={ICON[msg.tone] || 'dot'} nonce={msg.n} />
     </ToastContext.Provider>
   );
 }
