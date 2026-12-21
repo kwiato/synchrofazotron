@@ -559,6 +559,11 @@ code {
   color: var(--on-fill);
   box-shadow: 0 0 16px var(--glow-cyan);
 }
+.btn.danger {
+  background: #dc2626;
+  color: #fff;
+  box-shadow: 0 0 14px rgba(248, 113, 113, 0.4);
+}
 .btn:disabled {
   opacity: 0.6;
   cursor: default;
@@ -1410,6 +1415,12 @@ pre {
 .droplet[data-tone=warn] {
   --tone: var(--warn);
 }
+.droplet[data-tone=warn].open {
+  color: #241a00;
+}
+.droplet[data-tone=warn].open .droplet-icon svg {
+  stroke: currentColor;
+}
 .droplet[data-tone=danger] {
   --tone: var(--danger);
 }
@@ -1595,4 +1606,12 @@ pre {
 .modal h2 {
   margin: 0 0 var(--spacer-2xs);
   font-size: 1.05rem;
+}
+.modal h2 .ico {
+  vertical-align: -3px;
+  margin-right: var(--spacer-3xs, 2px);
+}
+
+.btn .ico {
+  vertical-align: -3px;
 }
