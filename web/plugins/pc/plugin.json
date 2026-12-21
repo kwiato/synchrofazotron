@@ -1,7 +1,7 @@
 {
   "id": "pc",
   "name": "PC",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": {
     "en": "Wake a PC on the LAN (Wake-on-LAN), see whether it is up, and with Remote Keyboard put it to sleep or shut it down.",
     "pl": "Budzi komputer w sieci lokalnej (Wake-on-LAN), pokazuje, czy już wstał, a z wtyczką Zdalna klawiatura usypia go i wyłącza."

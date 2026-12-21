@@ -8,9 +8,13 @@
    replays every navigation. Direction comes from the nav (forward into
    settings slides from the right; back slides from the left). Cheap transform +
    opacity only — GPU-composited, no layout, nothing the Pi ever computes (it
-   all runs in the phone's browser). */
-.route-enter-fwd  { animation: routeFwd .22s ease both; }
-.route-enter-back { animation: routeBack .22s ease both; }
+   all runs in the phone's browser).
+   Fill mode `backwards`, not `both`: a transform left on the view after the
+   animation makes it the containing block for position:fixed, and every
+   .overlay/.modal inside a view then centred on the view (half way down a long
+   Settings page) instead of on the screen. */
+.route-enter-fwd  { animation: routeFwd .22s ease backwards; }
+.route-enter-back { animation: routeBack .22s ease backwards; }
 
 @keyframes routeFwd {
   from { opacity: 0; transform: translateX(16px); }

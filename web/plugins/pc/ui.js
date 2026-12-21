@@ -5,10 +5,25 @@
 // Sleep / Shut down live here, next to Wake, but the keys go out through the
 // remote-keyboard plugin's USB gadget (POST /api/p/remote-keyboard/power):
 // without that plugin the card only says what is missing.
-const { html, hooks: { useEffect, useState }, useApi, useToast, Collapsible, pluginApi } = window.sfz;
+const { html, hooks: { useEffect, useState }, useApi, useToast, apiUrl, Collapsible, pluginApi } = window.sfz;
 const kbApi = pluginApi('remote-keyboard');
 
-export function SettingsCard({ t, api }) {
+// The moon icon is not in the panel's set — ship it in style.css and inject
+// the stylesheet once (version-stamped like ui.js). Unicode ⏾/⏻ were used
+// before, but Android's fonts have no glyph for them: the buttons were bare.
+function useStyle(plugin) {
+  useEffect(() => {
+    const id = 'sfz-pc-css';
+    if (document.getElementById(id)) return;
+    const link = document.createElement('link');
+    link.id = id; link.rel = 'stylesheet';
+    link.href = apiUrl(`/plugins/pc/style.css?v=${encodeURIComponent(plugin.version || '')}`);
+    document.head.appendChild(link);
+  }, []);
+}
+
+export function SettingsCard({ plugin, t, api }) {
+  useStyle(plugin);
   const toast = useToast();
   const [st, reload] = useApi(api.path('/state'), 5000);
   const [busy, setBusy] = useState(false);
@@ -87,8 +102,8 @@ export function SettingsCard({ t, api }) {
       ${!hasMac && st && html`<p class="muted small">${t('no_mac')}</p>`}
       ${hasKb && html`
         <div class="prow">
-          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('sleep')}>⏾ ${t('sleep')}</button>
-          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('poweroff')}>⏻ ${t('poweroff')}</button>
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('sleep')}><i class="ico ico-moon"></i> ${t('sleep')}</button>
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('poweroff')}><i class="ico ico-power"></i> ${t('poweroff')}</button>
         </div>`}
       ${powerHint && html`<p class="muted small">${powerHint}</p>`}
       ${last && html`<p class="muted small">${t('last_wake')}: ${last}</p>`}
@@ -111,7 +126,7 @@ export function SettingsCard({ t, api }) {
       ${ask && html`
         <div class="overlay open" onClick=${(e) => e.target === e.currentTarget && setAsk(null)}>
           <div class="modal">
-            <h2><i class="ico ico-power"></i> ${t('confirm_' + ask)}</h2>
+            <h2><i class=${'ico ' + (ask === 'sleep' ? 'ico-moon' : 'ico-power')}></i> ${t('confirm_' + ask)}</h2>
             <p class="muted">${t('power_note')}</p>
             <button class="btn" disabled=${busy} onClick=${() => power(ask)}>${t(ask)}</button>
             <button class="btn sec" onClick=${() => setAsk(null)}>${t('cancel')}</button>

@@ -13,7 +13,7 @@ REPO="${PISTREAM_REPO:-kwiato/synchrofazotron}"
 BRANCH="${PISTREAM_BRANCH:-main}"
 PLUGIN=pc
 RAW="https://raw.githubusercontent.com/$REPO/$BRANCH/web/plugins/$PLUGIN"
-FILES=(plugin.json plugin.py ui.js)
+FILES=(plugin.json plugin.py ui.js style.css)
 PANEL=/opt/pistream-panel
 DEST="$PANEL/plugins/$PLUGIN"
 
