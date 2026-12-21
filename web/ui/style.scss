@@ -412,6 +412,8 @@ code { background: var(--input-bg); padding: 1px var(--spacer-2xs); border-radiu
     &:hover { border-color: var(--border-hi); box-shadow: 0 0 12px var(--glow-cyan); }
   }
   &.active { background: var(--grad); color: var(--on-fill); box-shadow: 0 0 16px var(--glow-cyan); }
+  // destructive confirm (askConfirm({ danger: true })): red instead of the brand gradient
+  &.danger { background: #dc2626; color: #fff; box-shadow: 0 0 14px rgba(248, 113, 113, .4); }
   &:disabled { opacity: .6; cursor: default; filter: none; }
 }
 
@@ -890,6 +892,8 @@ pre {
 
   &[data-tone="good"]   { --tone: var(--good); }
   &[data-tone="warn"]   { --tone: var(--warn); }
+  // amber is too light for white text: dark text and icon on warnings
+  &[data-tone="warn"].open { color: #241a00; .droplet-icon svg { stroke: currentColor; } }
   &[data-tone="danger"] { --tone: var(--danger); }
 
   &.active { opacity: 1; transform: translateY(0) scale(1); }
@@ -986,4 +990,7 @@ pre {
   border-radius: 16px; padding: var(--spacer-sm);
   box-shadow: 0 16px 50px rgba(0, 0, 0, .6), 0 0 34px var(--glow-cyan);
   h2 { margin: 0 0 var(--spacer-2xs); font-size: 1.05rem; }
+  h2 .ico { vertical-align: -3px; margin-right: var(--spacer-3xs, 2px); }
 }
+// icons inside buttons (Sleep / Shut down, collapsible chevrons) sit on the text line
+.btn .ico { vertical-align: -3px; }

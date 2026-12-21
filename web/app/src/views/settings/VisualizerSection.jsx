@@ -6,6 +6,7 @@ import { useApi } from '../../hooks.js';
 import { Collapsible } from '../../components/Collapsible.jsx';
 import { Tabs } from '../../components/Tabs.jsx';
 import { EmptyState } from '../../components/EmptyState.jsx';
+import { askConfirm } from '../../confirm.js';
 
 // The visualizer's cards (enable/engine/presets/shaders + studio link). No
 // section wrapper — they're composed into the Customize section's cardgrid.
@@ -127,7 +128,7 @@ function CavaControls({ v, reload, setMsg }) {
   };
   const del = async () => {
     const p = (v.presets || []).find((x) => x.id === editing);
-    if (!p || !confirm(t('js_vdel_pre') + p.label + t('js_vdel_suf'))) return;
+    if (!p || !(await askConfirm({ text: t('js_vdel_pre') + p.label + t('js_vdel_suf'), ok: t('confirm_delete'), danger: true }))) return;
     try {
       const j = await apiPost('/api/viz/preset/delete', { id: editing });
       setMsg(j.message || '');
@@ -215,7 +216,7 @@ function ShaderPanel({ v, reload, setMsg, onPick }) {
   };
   const del = async (id) => {
     const s = (v.shaders || []).find((x) => x.id === id);
-    if (!s || !confirm(t('js_sdel_pre') + s.label + t('js_sdel_suf'))) return;
+    if (!s || !(await askConfirm({ text: t('js_sdel_pre') + s.label + t('js_sdel_suf'), ok: t('confirm_delete'), danger: true }))) return;
     try { setMsg((await apiPost('/api/viz/shader/delete', { id })).message || ''); }
     catch { setMsg(t('js_conn_error')); }
     reload();

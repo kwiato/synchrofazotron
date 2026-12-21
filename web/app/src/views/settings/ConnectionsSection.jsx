@@ -4,6 +4,7 @@ import { apiGet, apiPost } from '../../api.js';
 import { useApi } from '../../hooks.js';
 import { IS_APP, apiBase } from '../../host.js';
 import { WifiCard } from './ConfigSection.jsx';
+import { askConfirm } from '../../confirm.js';
 
 // Numbered how-to step whose i18n string carries inline HTML (<b>NAME</b>) —
 // rendering it as text showed the literal tags.
@@ -98,7 +99,7 @@ function TidalCard() {
   };
 
   const forget = async (a) => {
-    if (!confirm(t('tidal_forget_confirm'))) return;
+    if (!(await askConfirm({ text: t('tidal_forget_confirm'), ok: t('confirm_disconnect'), danger: true }))) return;
     try { await apiPost('/api/tidal/forget', { id: a.id }); } catch { /* reload below */ }
     load();
   };
@@ -185,7 +186,7 @@ function SourceCard({ group, reload, icon, title, children }) {
 
   const toggle = async (e) => {
     const enable = e.currentTarget.checked;
-    if (!enable && !confirm(t('js_src_off_pre') + (group.label || group.id) + t('js_src_off_suf'))) {
+    if (!enable && !(await askConfirm({ text: t('js_src_off_pre') + (group.label || group.id) + t('js_src_off_suf'), ok: t('confirm_disable') }))) {
       reload();
       return;
     }
@@ -280,7 +281,7 @@ function BluetoothCard({ group, reloadSources }) {
     load();
   };
   const forget = async (mac, name) => {
-    if (!confirm(t('js_bt_forget_pre') + name + t('js_bt_forget_suf'))) return;
+    if (!(await askConfirm({ text: t('js_bt_forget_pre') + name + t('js_bt_forget_suf'), ok: t('confirm_forget'), danger: true }))) return;
     busy.current = true;
     try { setMsg((await apiPost('/api/bt/forget', { mac })).message || ''); }
     catch { setMsg(t('js_conn_error')); }
@@ -295,7 +296,7 @@ function BluetoothCard({ group, reloadSources }) {
 
   const toggleSrc = async (e) => {
     const enable = e.currentTarget.checked;
-    if (!enable && !confirm(t('js_src_off_pre') + ((group && group.label) || 'Bluetooth') + t('js_src_off_suf'))) {
+    if (!enable && !(await askConfirm({ text: t('js_src_off_pre') + ((group && group.label) || 'Bluetooth') + t('js_src_off_suf'), ok: t('confirm_disable') }))) {
       reloadSources();
       return;
     }

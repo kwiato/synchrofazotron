@@ -2,7 +2,17 @@
 // runtime SDK (window.sfz, see web/app/src/plugins.js). Props from the panel:
 // plugin (manifest), t (plugin strings in the panel's language), api
 // ({get, post, path} scoped to /api/p/remote-keyboard).
-const { html, hooks: { useEffect, useState }, useApi, useToast, apiUrl, Collapsible } = window.sfz;
+const sfz = window.sfz;
+// Toast colour for an API answer: sandbox runs (nothing really sent) are a warning, not an error.
+const tone = (j) => (j.ok ? 'good' : j.message === 'sandbox' ? 'warn' : 'danger');
+const { html, hooks: { useEffect, useState }, useApi, useToast, apiUrl, Collapsible } = sfz;
+
+// The panel's shared Modal (Esc, focus, scroll lock); panels before
+// 2026-12-21 lack it, so a bare overlay stands in there.
+const Modal = sfz.Modal || (({ open, onClose, title, icon, children }) => open && html`
+  <div class="overlay open" onClick=${(e) => e.target === e.currentTarget && onClose()}>
+    <div class="modal"><h2><i class=${'ico ico-' + icon}></i> ${title}</h2>${children}</div>
+  </div>`);
 
 const fmt = (s, n) => s.replace('%s', n);
 
@@ -43,9 +53,9 @@ export function SettingsCard({ plugin, t, api }) {
       const j = await api.post('/type', { text });
       if (j.ok) {
         setText('');
-        toast(j.skipped ? fmt(t('skipped'), j.skipped) : t('typed'));
-      } else toast(t(j.message || 'write_fail'));
-    } catch { toast('✕'); }
+        toast(j.skipped ? fmt(t('skipped'), j.skipped) : t('typed'), j.skipped ? 'warn' : 'good');
+      } else toast(t(j.message || 'write_fail'), tone(j));
+    } catch { toast(t('conn_error'), 'danger'); }
     setBusy(false);
     reload();
   };
@@ -54,8 +64,8 @@ export function SettingsCard({ plugin, t, api }) {
     setBusy(true);
     try {
       const j = await api.post('/key', { key: name });
-      if (!j.ok) toast(t(j.message || 'write_fail'));
-    } catch { toast('✕'); }
+      if (!j.ok) toast(t(j.message || 'write_fail'), tone(j));
+    } catch { toast(t('conn_error'), 'danger'); }
     setBusy(false);
   };
 
@@ -65,7 +75,7 @@ export function SettingsCard({ plugin, t, api }) {
       const j = await api.post('/config', { layout });
       setMsg(t(j.message || 'saved'));
       if (j.ok) { setEdit(false); reload(); }
-    } catch { setMsg('✕'); }
+    } catch { setMsg(t('conn_error')); }
     setBusy(false);
   };
 
@@ -100,7 +110,7 @@ export function SettingsCard({ plugin, t, api }) {
       <button class="btn sec" disabled=${blocked} onClick=${() => setMore(true)}>${t('more')}</button>
 
       <button class="btn sec" onClick=${() => { setEdit(!edit); setMsg(''); }}>
-        ${t('settings')} ${edit ? '▴' : '▾'}
+        ${t('settings')} <i class="ico ico-chev" style=${edit ? '' : 'transform: rotate(180deg)'}></i>
       </button>
       <${Collapsible} open=${edit}>
         <label class="fieldlabel muted">${t('layout')}</label>
@@ -113,23 +123,19 @@ export function SettingsCard({ plugin, t, api }) {
         ${msg && html`<p class="muted">${msg}</p>`}
       <//>
 
-      ${more && html`
-        <div class="overlay open" onClick=${(e) => e.target === e.currentTarget && setMore(false)}>
-          <div class="modal">
-            <h2><i class="ico ico-keyboard"></i> ${t('more_head')}</h2>
-            <p class="muted">${t('more_note')}</p>
-            <div class="prow">
-              ${keyBtn('esc', t('esc'))}
-              ${keyBtn('up', '↑')}
-              ${keyBtn('delete', t('delete'))}
-            </div>
-            <div class="prow">
-              ${keyBtn('left', '←')}
-              ${keyBtn('down', '↓')}
-              ${keyBtn('right', '→')}
-            </div>
-            <button class="btn sec" onClick=${() => setMore(false)}>${t('close')}</button>
-          </div>
-        </div>`}
+      <${Modal} open=${more} onClose=${() => setMore(false)} title=${t('more_head')} icon="keyboard">
+      <p class="muted">${t('more_note')}</p>
+      <div class="prow">
+        ${keyBtn('esc', t('esc'))}
+        ${keyBtn('up', '↑')}
+        ${keyBtn('delete', t('delete'))}
+      </div>
+      <div class="prow">
+        ${keyBtn('left', '←')}
+        ${keyBtn('down', '↓')}
+        ${keyBtn('right', '→')}
+      </div>
+      <button class="btn sec" onClick=${() => setMore(false)}>${t('close')}</button>
+      <//>
     </div>`;
 }

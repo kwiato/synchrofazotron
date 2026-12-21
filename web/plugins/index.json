@@ -2,7 +2,7 @@
   {
     "id": "pc",
     "name": "PC",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "description": {
       "en": "Wake a PC on the LAN (Wake-on-LAN), see whether it is up, and with Remote Keyboard put it to sleep or shut it down.",
       "pl": "Budzi komputer w sieci lokalnej (Wake-on-LAN), pokazuje, czy już wstał, a z wtyczką Zdalna klawiatura usypia go i wyłącza."
@@ -11,7 +11,7 @@
   {
     "id": "remote-keyboard",
     "name": "Remote Keyboard",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": {
       "en": "Type on the PC from the panel: the device becomes a USB keyboard (HID gadget) plugged into the computer. Also gives the PC card its Sleep and Shut down buttons.",
       "pl": "Pisanie na komputerze z panelu: urządzenie udaje klawiaturę USB (HID gadget) wpiętą do komputera. Daje też karcie PC przyciski Uśpij i Wyłącz."

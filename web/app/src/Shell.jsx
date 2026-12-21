@@ -4,6 +4,7 @@ import { useI18n } from './i18n.jsx';
 import { Header } from './components/Header.jsx';
 import { PlayerBar } from './components/PlayerBar.jsx';
 import { Droplet } from './components/Droplet.jsx';
+import { ConfirmHost } from './components/ConfirmHost.jsx';
 import { Panel } from './views/Panel.jsx';
 import { Settings } from './views/Settings.jsx';
 import { useUpdate, updResume } from './update.js';
@@ -46,6 +47,7 @@ export function Shell() {
       </div>
       <PlayerBar />
       <UpdateDroplet />
+      <ConfirmHost />
     </>
   );
 }

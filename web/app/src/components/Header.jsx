@@ -23,8 +23,8 @@ export function Header() {
     // — a silent failure looks exactly like "the Pi is not visible"
     try {
       const r = await apiPost('/api/pair');
-      if (r && r.ok === false) toast(r.message || t('pair_fail'));
-    } catch { toast(t('pair_fail')); }
+      if (r && r.ok === false) toast(r.message || t('pair_fail'), 'danger');
+    } catch { toast(t('pair_fail'), 'danger'); }
     setBusy(false);
     refresh();
   };

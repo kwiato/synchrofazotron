@@ -5,7 +5,12 @@
 // Sleep / Shut down live here, next to Wake, but the keys go out through the
 // remote-keyboard plugin's USB gadget (POST /api/p/remote-keyboard/power):
 // without that plugin the card only says what is missing.
-const { html, hooks: { useEffect, useState }, useApi, useToast, apiUrl, Collapsible, pluginApi } = window.sfz;
+const sfz = window.sfz;
+// Toast colour for an API answer: sandbox runs (nothing really sent) are a warning, not an error.
+const tone = (j) => (j.ok ? 'good' : j.message === 'sandbox' ? 'warn' : 'danger');
+const { html, hooks: { useEffect, useState }, useApi, useToast, apiUrl, Collapsible, pluginApi } = sfz;
+// Panels before 2026-12-21 have no askConfirm: fall back to the browser's.
+const ask = sfz.askConfirm || (async (q) => window.confirm(q.title + '\n\n' + (q.text || '')));
 const kbApi = pluginApi('remote-keyboard');
 
 // The moon icon is not in the panel's set — ship it in style.css and inject
@@ -31,7 +36,6 @@ export function SettingsCard({ plugin, t, api }) {
   const [mac, setMac] = useState('');
   const [host, setHost] = useState('');
   const [msg, setMsg] = useState('');
-  const [ask, setAsk] = useState(null);   // 'sleep' | 'poweroff' waiting for confirmation
   const [plugins] = useApi('/api/plugins', 15000);
   const hasKb = !!(plugins && (plugins.plugins || []).some((p) => p.id === 'remote-keyboard'));
   const [kb, kbReload] = useApi(kbApi.path('/state'), 5000);
@@ -45,19 +49,21 @@ export function SettingsCard({ plugin, t, api }) {
     setBusy(true);
     try {
       const j = await api.post('/wake');
-      toast(t(j.message || (j.ok ? 'sent' : 'no_mac')));
-    } catch { toast('✕'); }
+      toast(t(j.message || (j.ok ? 'sent' : 'no_mac')), tone(j));
+    } catch { toast(t('conn_error'), 'danger'); }
     setBusy(false);
     reload();
   };
 
   const power = async (action) => {
-    setAsk(null);
+    const yes = await ask({ title: t('confirm_' + action), text: t('power_note'), ok: t(action),
+                            icon: action === 'sleep' ? 'moon' : 'power', danger: action === 'poweroff' });
+    if (!yes) return;
     setBusy(true);
     try {
       const j = await kbApi.post('/power', { action });
-      toast(t(j.message || 'write_fail'));
-    } catch { toast('✕'); }
+      toast(t(j.message || 'write_fail'), tone(j));
+    } catch { toast(t('conn_error'), 'danger'); }
     setBusy(false);
     kbReload();
   };
@@ -68,7 +74,7 @@ export function SettingsCard({ plugin, t, api }) {
       const j = await api.post('/config', { mac, host });
       setMsg(t(j.message || 'saved'));
       if (j.ok) { setEdit(false); reload(); }
-    } catch { setMsg('✕'); }
+    } catch { setMsg(t('conn_error')); }
     setBusy(false);
   };
 
@@ -102,13 +108,13 @@ export function SettingsCard({ plugin, t, api }) {
       ${!hasMac && st && html`<p class="muted small">${t('no_mac')}</p>`}
       ${hasKb && html`
         <div class="prow">
-          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('sleep')}><i class="ico ico-moon"></i> ${t('sleep')}</button>
-          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => setAsk('poweroff')}><i class="ico ico-power"></i> ${t('poweroff')}</button>
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => power('sleep')}><i class="ico ico-moon"></i> ${t('sleep')}</button>
+          <button class="btn sec" disabled=${busy || !kbOk} onClick=${() => power('poweroff')}><i class="ico ico-power"></i> ${t('poweroff')}</button>
         </div>`}
       ${powerHint && html`<p class="muted small">${powerHint}</p>`}
       ${last && html`<p class="muted small">${t('last_wake')}: ${last}</p>`}
       <button class="btn sec" onClick=${() => { setEdit(!edit); setMsg(''); }}>
-        ${st && st.mac ? html`<code>${st.mac}</code>` : t('mac')} ${edit ? '▴' : '▾'}
+        ${st && st.mac ? html`<code>${st.mac}</code>` : t('mac')} <i class="ico ico-chev" style=${edit ? '' : 'transform: rotate(180deg)'}></i>
       </button>
       <${Collapsible} open=${edit}>
         <label class="fieldlabel muted">${t('mac')}</label>
@@ -123,14 +129,5 @@ export function SettingsCard({ plugin, t, api }) {
         ${msg && html`<p class="muted">${msg}</p>`}
       <//>
 
-      ${ask && html`
-        <div class="overlay open" onClick=${(e) => e.target === e.currentTarget && setAsk(null)}>
-          <div class="modal">
-            <h2><i class=${'ico ' + (ask === 'sleep' ? 'ico-moon' : 'ico-power')}></i> ${t('confirm_' + ask)}</h2>
-            <p class="muted">${t('power_note')}</p>
-            <button class="btn" disabled=${busy} onClick=${() => power(ask)}>${t(ask)}</button>
-            <button class="btn sec" onClick=${() => setAsk(null)}>${t('cancel')}</button>
-          </div>
-        </div>`}
     </div>`;
 }

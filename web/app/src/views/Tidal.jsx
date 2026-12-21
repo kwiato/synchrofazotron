@@ -72,10 +72,10 @@ export function TidalTab() {
   const play = async (it) => {
     pendingStart();                       // feedback ring on the play button
     try { await apiPost('/api/lms/tidal/play', { item_id: it.item_id }); }
-    catch { pendingClear(); toast(t('radio_play_err')); }
+    catch { pendingClear(); toast(t('radio_play_err'), 'danger'); }
   };
   const onStar = async (it) => {
-    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added')); }
+    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added'), 'good'); }
     catch { /* ignore */ }
   };
 

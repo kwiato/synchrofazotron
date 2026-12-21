@@ -1,7 +1,7 @@
 {
   "id": "remote-keyboard",
   "name": "Remote Keyboard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": {
     "en": "Type on the PC from the panel: the device becomes a USB keyboard (HID gadget) plugged into the computer. Also gives the PC card its Sleep and Shut down buttons.",
     "pl": "Pisanie na komputerze z panelu: urządzenie udaje klawiaturę USB (HID gadget) wpiętą do komputera. Daje też karcie PC przyciski Uśpij i Wyłącz."
@@ -9,6 +9,7 @@
   "ui": { "settings": true },
   "i18n": {
     "en": {
+      "conn_error": "No connection to the device.",
       "head": "Remote Keyboard",
       "note": "Whatever you send is typed on the PC as keystrokes, into the window that has focus there. The device must be plugged into the PC's USB port with a data cable (the USB port, not PWR).",
       "placeholder": "Text to type on the PC…",
@@ -45,6 +46,7 @@
       "saved": "Saved."
     },
     "pl": {
+      "conn_error": "Brak połączenia z urządzeniem.",
       "head": "Zdalna klawiatura",
       "note": "To, co wyślesz, zostaje wpisane na komputerze jako naciśnięcia klawiszy, w oknie, które ma tam fokus. Urządzenie musi być wpięte w port USB komputera kablem z liniami danych (port USB, nie PWR).",
       "placeholder": "Tekst do wpisania na komputerze…",

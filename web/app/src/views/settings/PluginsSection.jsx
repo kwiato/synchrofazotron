@@ -4,6 +4,8 @@ import { apiGet, apiPost } from '../../api.js';
 import { useApi } from '../../hooks.js';
 import { Droplet } from '../../components/Droplet.jsx';
 import { usePlugins, pluginApi, pluginT } from '../../plugins.js';
+import { askConfirm } from '../../confirm.js';
+import { Modal } from '../../components/Modal.jsx';
 
 // Settings > Plugins: one card per installed plugin (rendered by the plugin's
 // own ui.js → SettingsCard) followed by the management card — installed list
@@ -82,7 +84,7 @@ function ManageCard({ installed, dev, onChange }) {
   useEffect(() => () => clearInterval(timer.current), []);
 
   const run = async (r, action) => {
-    if (action === 'uninstall' && !confirm(t('plugins_remove_confirm'))) return;
+    if (action === 'uninstall' && !(await askConfirm({ text: t('plugins_remove_confirm'), ok: t('confirm_remove'), danger: true }))) return;
     setPicker(false);
     const before = (installed || []).map((p) => p.id).join(',');
     const name = r.name || r.id;
@@ -121,23 +123,18 @@ function ManageCard({ installed, dev, onChange }) {
       )}
       {dev && <p class="muted small">{t('plugins_dev')}</p>}
 
-      {picker && (
-        <div class="overlay open" onClick={(e) => e.target === e.currentTarget && setPicker(false)}>
-          <div class="modal">
-            <h2><i class="ico ico-plus"></i> {t('plugins_pick_head')}</h2>
-            <p class="muted">{t('plugins_pick_note')}</p>
-            {catalog && !catalog.ok && <p class="muted">{t('plugins_catalog_err')}</p>}
-            {catalog && catalog.ok && available.length === 0 && (
-              <p class="muted">{t(catalog.plugins.length ? 'plugins_all_installed' : 'plugins_none')}</p>)}
-            {available.map((c) => (
-              <button class="btn sec netbtn" key={c.id} onClick={() => run(c, 'install')}>
-                <b>{c.name || c.id}</b>{c.version && <span class="muted small"> v{c.version}</span>}
-                {desc(c) && <div class="muted small">{desc(c)}</div>}
-              </button>))}
-            <button class="btn sec" onClick={() => setPicker(false)}>{t('modal_cancel')}</button>
-          </div>
-        </div>
-      )}
+      <Modal open={picker} onClose={() => setPicker(false)} title={t('plugins_pick_head')} icon="plus">
+        <p class="muted">{t('plugins_pick_note')}</p>
+        {catalog && !catalog.ok && <p class="muted">{t('plugins_catalog_err')}</p>}
+        {catalog && catalog.ok && available.length === 0 && (
+          <p class="muted">{t(catalog.plugins.length ? 'plugins_all_installed' : 'plugins_none')}</p>)}
+        {available.map((c) => (
+          <button class="btn sec netbtn" key={c.id} onClick={() => run(c, 'install')}>
+            <b>{c.name || c.id}</b>{c.version && <span class="muted small"> v{c.version}</span>}
+            {desc(c) && <div class="muted small">{desc(c)}</div>}
+          </button>))}
+        <button class="btn sec" onClick={() => setPicker(false)}>{t('modal_cancel')}</button>
+      </Modal>
     </div>
   );
 }

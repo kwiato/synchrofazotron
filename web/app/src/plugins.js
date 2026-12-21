@@ -11,6 +11,8 @@ import { CardHead } from './components/CardHead.jsx';
 import { EmptyState } from './components/EmptyState.jsx';
 import { Tabs } from './components/Tabs.jsx';
 import { Droplet } from './components/Droplet.jsx';
+import { Modal } from './components/Modal.jsx';
+import { askConfirm } from './confirm.js';
 
 // Plugins: optional features the device installs into plugins/<id>/ next to
 // the panel (see web/plugins/README.md). The bundle is prebuilt and the Pi has
@@ -79,7 +81,7 @@ export function installSdk() {
   window.sfz = Object.freeze({
     h, Fragment, html, hooks,
     apiGet, apiPost, apiUrl, useApi, useI18n, useToast,
-    Collapsible, CardHead, EmptyState, Tabs, Droplet,
+    Collapsible, CardHead, EmptyState, Tabs, Droplet, Modal, askConfirm,
     pluginApi, pluginT,
   });
 }

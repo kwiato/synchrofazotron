@@ -112,7 +112,7 @@ const playUrl = (it) => apiPost('/api/lms/playurl', { url: it.url, title: it.tit
 function playFailed(r, toast, t) {
   if (!r || r.ok !== false) return;
   pendingClear();
-  toast(t(r.error === 'unreachable' ? 'radio_unreachable' : 'radio_play_err'));
+  toast(t(r.error === 'unreachable' ? 'radio_unreachable' : 'radio_play_err'), 'danger');
 }
 
 // kind 'browse' walks TuneIn (direct or via LMS verbs); kind 'fav' walks the
@@ -173,16 +173,16 @@ function Browser({ kind }) {
       else if (direct) r = await playUrl(it);
       else r = await apiPost('/api/lms/radio/play', { verb: currentVerb(), item_id: it.item_id });
       playFailed(r, toast, t);
-    } catch { pendingClear(); toast(t('radio_play_err')); }
+    } catch { pendingClear(); toast(t('radio_play_err'), 'danger'); }
   };
 
   const onStar = async (it) => {
-    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added')); }
+    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added'), 'good'); }
     catch { /* ignore */ }
   };
 
   const onRemove = kind === 'fav' ? async (it) => {
-    try { await apiPost('/api/lms/favorites/remove', { id: it.id }); toast(t('radio_removed')); load(); }
+    try { await apiPost('/api/lms/favorites/remove', { id: it.id }); toast(t('radio_removed'), 'good'); load(); }
     catch { /* ignore */ }
   } : null;
 
@@ -262,10 +262,10 @@ function Search() {
       if (direct) r = await playUrl(it);
       else r = await apiPost('/api/lms/radio/play', { verb: 'search', item_id: it.item_id });
       playFailed(r, toast, t);
-    } catch { pendingClear(); toast(t('radio_play_err')); }
+    } catch { pendingClear(); toast(t('radio_play_err'), 'danger'); }
   };
   const onStar = async (it) => {
-    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added')); }
+    try { await apiPost('/api/lms/favorites/add', it.fav); toast(t('radio_added'), 'good'); }
     catch { /* ignore */ }
   };
 

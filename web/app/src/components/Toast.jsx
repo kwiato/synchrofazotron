@@ -1,25 +1,33 @@
 import { createContext } from 'preact';
 import { useContext, useRef, useState } from 'preact/hooks';
+import { Droplet } from './Droplet.jsx';
 
-// Brief centered notification, hoisted to app root so any view can fire one.
+// Short notification, hoisted to app root so any view can fire one:
+//   toast(text)            neutral (info dot)
+//   toast(text, 'good')    green with a check
+//   toast(text, 'danger')  red with a cross
+// Drawn by the same Droplet as the update/reboot pill, so every notification
+// in the panel (and in plugins, via window.sfz.useToast) looks the same.
 const ToastContext = createContext(() => {});
+const ICON = { good: 'check', danger: 'x', warn: 'dot' };
 
 export function ToastProvider({ children }) {
-  const [text, setText] = useState('');
-  const [show, setShow] = useState(false);
+  const [msg, setMsg] = useState({ text: '', tone: '' });
+  const [open, setOpen] = useState(false);
   const timer = useRef(null);
 
-  const toast = (m) => {
-    setText(m);
-    setShow(true);
+  const toast = (text, tone = '') => {
+    setMsg({ text: String(text || ''), tone });
+    setOpen(true);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setShow(false), 4000);
+    timer.current = setTimeout(() => setOpen(false), 4000);
   };
 
   return (
     <ToastContext.Provider value={toast}>
       {children}
-      <div class={'toast' + (show ? ' show' : '')}>{text}</div>
+      <Droplet open={open && !!msg.text} text={msg.text} tone={msg.tone}
+               icon={ICON[msg.tone] || 'dot'} />
     </ToastContext.Provider>
   );
 }

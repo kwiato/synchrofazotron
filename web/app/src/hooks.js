@@ -3,6 +3,7 @@ import { apiGet, apiPost } from './api.js';
 import { apiUrl } from './host.js';
 import { nativeAppInfo } from './appversion.js';
 import { dropSpin, dropDone } from './update.js';
+import { askConfirm } from './confirm.js';
 
 // {version, build} of the installed native app (matches Google Play), or null on
 // the web build / before it resolves. Read once on mount.
@@ -114,7 +115,7 @@ export function watchComeBack(done) {
 // button): confirm, POST, then wait for the device to return. Progress lives
 // in the global droplet (update.js), so it survives navigation like updates.
 export async function doReboot({ t, onStart, onDone }) {
-  if (!confirm(t('js_reboot_confirm'))) return;
+  if (!(await askConfirm({ text: t('js_reboot_confirm'), ok: t('confirm_reboot') }))) return;
   if (onStart) onStart();
   dropSpin('js_rebooting');
   try {

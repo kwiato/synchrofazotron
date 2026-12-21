@@ -107,7 +107,9 @@ bundle before any plugin is imported:
 | `apiGet(path)`, `apiPost(path, body)`, `apiUrl(path)` | JSON helpers against the current device |
 | `useApi(path, intervalMs)` | `[data, reload]` — fetch on mount, optional polling |
 | `useI18n()` | `{ t, lang, device, … }` — the panel's strings, not the plugin's |
-| `useToast()` | `toast(text)` |
+| `useToast()` | `toast(text, tone?)`; tone `good` / `warn` / `danger` colours the notification |
+| `Modal` | `<${Modal} open onClose title icon>…<//>`: the panel's popup (Esc, focus, scroll lock). Use it instead of writing `.overlay > .modal` by hand |
+| `askConfirm({ title?, text, ok, icon?, danger? })` | Promise<boolean>; a confirmation in the panel's look. Use it instead of `window.confirm` |
 | `Collapsible`, `CardHead`, `EmptyState`, `Tabs`, `Droplet` | shared components |
 
 ```js
@@ -161,3 +163,9 @@ section: `web/app/src/views/settings/PluginsSection.jsx`.
 |---|---|
 | [`pc`](pc/) | Wake-on-LAN for a PC on the LAN + up/down check (from [pimote](https://github.com/kwiato/pimote)) |
 | [`remote-keyboard`](remote-keyboard/) | USB HID keyboard for the PC: type text, Backspace/Enter, arrows/Esc/Del (from pimote's keyboard half) |
+
+`Modal` and `askConfirm` arrived with the panel of 2026-12-21. A plugin that
+should still run on an older panel falls back when they are missing (see
+`pc/ui.js` and `remote-keyboard/ui.js`). Icons: use the panel's `.ico-*` mask
+icons or ship your own in a `style.css`; Unicode symbols such as ⏻ have no
+glyph in Android's fonts and show up empty.
