@@ -7,7 +7,7 @@ import { Droplet } from './components/Droplet.jsx';
 import { ConfirmHost } from './components/ConfirmHost.jsx';
 import { Panel } from './views/Panel.jsx';
 import { Settings } from './views/Settings.jsx';
-import { useUpdate, updResume } from './update.js';
+import { useUpdate, updResume, dropHide } from './update.js';
 
 // Persistent chrome (header + player bar) wraps a single animated view slot.
 // Navigation order drives the slide direction.
@@ -22,8 +22,9 @@ function UpdateDroplet() {
   useEffect(() => { updResume(); }, []);
   if (!drop) return null;
   return (
-    <Droplet open={drop.open} text={drop.text || t(drop.key)} tone={drop.tone}
-             icon={drop.icon} spinner={drop.spinner} />
+    <Droplet open={drop.open && !drop.hidden} text={drop.text || t(drop.key)} tone={drop.tone}
+             icon={drop.icon} spinner={drop.spinner}
+             onDismiss={() => { if (drop.spinner) dropHide(true); }} />
   );
 }
 

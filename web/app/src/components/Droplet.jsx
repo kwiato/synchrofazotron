@@ -12,7 +12,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 // The pinned pill can be dismissed by the user — a tap, or a swipe up or to
 // the side (it follows the finger) — since it sits over the header menu; it
 // comes back when its content changes or `nonce` does (the same message fired
-// again). Styles: ui/style.scss.
+// again). onDismiss tells the owner (the update pill hides into a header
+// button while it still spins). Styles: ui/style.scss.
 
 const ICONS = {
   check: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="draw" d="M4 12.5 L10 18 L20 6"/></svg>',
@@ -61,7 +62,7 @@ function spawnRipple(el, tone) {
 }
 
 export function Droplet({ open, text, tone, icon = 'check', spinner = false,
-                          inline = false, timeout = 0, nonce = 0 }) {
+                          inline = false, timeout = 0, nonce = 0, onDismiss }) {
   const elRef = useRef(null);
   const slotRef = useRef(null);
   const iconRef = useRef(null);
@@ -177,6 +178,7 @@ export function Droplet({ open, text, tone, icon = 'check', spinner = false,
     const dy = Math.min(0, e.clientY - d.y);
     if (!d.moved || Math.hypot(dx, dy) > DISMISS) {
       setDismissed(true);
+      if (onDismiss) onDismiss();
     } else {                                            // not far enough: back home
       el.style.transition = 'translate .2s ease, opacity .2s ease';
       el.style.translate = ''; el.style.opacity = '';

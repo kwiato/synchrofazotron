@@ -5,6 +5,7 @@ import { apiPost } from '../api.js';
 import { goHome, navigate, useRoute } from '../router.jsx';
 import { RingMark } from './ConsoleLogo.jsx';
 import { useToast } from './Toast.jsx';
+import { useUpdate, dropHide } from '../update.js';
 
 export function Header() {
   const { status, refresh } = useStatus();
@@ -12,6 +13,10 @@ export function Header() {
   const route = useRoute();
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const { drop } = useUpdate();
+  // a spinning pill (update, reboot) that the user swiped away: still running
+  const bgWork = !!(drop && drop.open && drop.spinner && drop.hidden);
+  const bgLabel = bgWork ? (drop.text || t(drop.key)) : '';
 
   const left = (status && status.pair_seconds_left) || 0;
   const onSettings = route === '/settings';
@@ -39,6 +44,12 @@ export function Header() {
         </a>
       </h1>
       <div class="topbtns">
+        {bgWork && (
+          <button class="iconbtn bgwork" onClick={() => dropHide(false)}
+                  title={bgLabel} aria-label={bgLabel}>
+            <span class="spinner" aria-hidden="true"></span>
+          </button>
+        )}
         <button class={'iconbtn' + (left > 0 || btName ? ' active' : '')} disabled={busy}
                 onClick={pair} title={t('bt_button')} aria-label={t('bt_button')}>
           <i class="ico ico-bt" aria-hidden="true"></i>

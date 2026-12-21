@@ -345,6 +345,8 @@ code { background: var(--input-bg); padding: 1px var(--spacer-2xs); border-radiu
   }
   svg { width: 18px; height: 18px; flex: none; }
   .ico { transition: transform .25s; }
+  // background work (update/reboot pill swiped away): a spinner that brings it back
+  &.bgwork .spinner { margin: 0; width: 18px; height: 18px; }
   &:disabled { opacity: .6; cursor: default; }
   // header badge labels (BT device / Wi-Fi SSID) — truncate long names
   .lbl { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

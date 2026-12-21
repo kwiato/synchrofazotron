@@ -38,6 +38,13 @@ export function dropDone(key, { tone = 'good', reloadMs = 0 } = {}) {
   closeLater(1300, reloadMs);
 }
 
+// The user swiped a spinning pill away: it hides, and the header shows a
+// small spinner button instead (Header.jsx) that brings it back. Any new state
+// (done, failed, another run) is a fresh drop without the flag, so it shows.
+export function dropHide(hidden) {
+  if (drop) set({ ...drop, hidden: !!hidden });
+}
+
 // update accepted — show the spinner pill and poll until the panel reports done
 export function updPollStart() {
   if (polling) return;
