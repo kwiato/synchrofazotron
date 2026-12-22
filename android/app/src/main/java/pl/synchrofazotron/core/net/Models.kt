@@ -2,6 +2,9 @@ package pl.synchrofazotron.core.net
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Subset of GET /api/status we render in Slice 0. Unknown keys are ignored by
@@ -18,6 +21,10 @@ data class StatusResponse(
     val connected: List<ConnectedDevice> = emptyList(),
     val sources: List<Source> = emptyList(),
     @SerialName("playing_count") val playingCount: Int = 0,
+    // Tab visibility: TIDAL needs a connected account, the visualizer hides
+    // while it is switched off (its switch stays in the settings).
+    @SerialName("tidal_tab") val tidalTab: Boolean = false,
+    @SerialName("viz_tab") val vizTab: Boolean = true,
 )
 
 @Serializable
@@ -32,6 +39,10 @@ data class Source(
     val artist: String = "",
     val id: String = "",
     val controllable: Boolean = false,
+    // LMS only; duration 0 = a live stream
+    val position: Double = 0.0,
+    val duration: Double = 0.0,
+    @SerialName("can_seek") val canSeek: Boolean = false,
 )
 
 /** GET /api/volume — per-source 0..100; a key is absent when not controllable. */
@@ -40,10 +51,20 @@ data class VolumeState(
     val volumes: Map<String, Int> = emptyMap(),
 )
 
-/** Sliver of GET /api/i18n — only the display name; the picker labels a
- *  freshly connected device with it, like the SPA's saved-devices list. */
+/** Reply to POST /api/volume; [value] = the level after the change. */
 @Serializable
-data class I18nInfo(val device: String = "")
+data class VolumeResult(val ok: Boolean = false, val value: Int? = null)
+
+/** Sliver of GET /api/i18n: the display name (the picker labels a freshly
+ *  connected device with it) plus the few facts the settings show. The strings
+ *  in it are not used, the app has its own. */
+@Serializable
+data class I18nInfo(
+    val device: String = "",
+    val version: String = "",
+    val player: String = "",
+    @SerialName("lms_port") val lmsPort: Int = 9000,
+)
 
 @Serializable
 data class ControlRequest(val source: String, val action: String)
@@ -108,6 +129,64 @@ data class MacRequest(val mac: String)
 @Serializable
 data class PairResponse(val ok: Boolean = false, val seconds: Int = 0)
 
+// --- Sources (services behind Bluetooth / AirPlay / LMS / Spotify) --------
+@Serializable
+data class SourcesState(val sources: List<SourceGroup> = emptyList())
+
+@Serializable
+data class SourceGroup(
+    val id: String = "",
+    val label: String = "",
+    val installed: Boolean = false,
+    val enabled: Boolean = false,
+    val services: List<ServiceState> = emptyList(),
+)
+
+@Serializable
+data class ServiceState(val name: String = "", val active: Boolean = false)
+
+// --- Plugins -------------------------------------------------------------
+/** GET /api/plugins. [dev] = sandbox panel: nothing can be installed. */
+@Serializable
+data class PluginsState(val plugins: List<PluginInfo> = emptyList(), val dev: Boolean = false)
+
+@Serializable
+data class PluginCatalog(val ok: Boolean = false, val plugins: List<PluginInfo> = emptyList())
+
+@Serializable
+data class PluginJob(val running: Boolean = false, val failed: Boolean = false)
+
+/**
+ * A plugin's manifest. Its strings travel with it (i18n -> language -> key), so
+ * a plugin screen here says exactly what the web one does. Both text blocks are
+ * raw JSON: one odd third-party manifest must not break the whole list.
+ */
+@Serializable
+data class PluginInfo(
+    val id: String = "",
+    val name: String = "",
+    val version: String = "",
+    val description: JsonObject = JsonObject(emptyMap()),
+    val i18n: JsonObject = JsonObject(emptyMap()),
+    val ui: PluginUi = PluginUi(),
+    val error: String = "",
+) {
+    /** Plugin string in [lang], English filling the holes, else the key. */
+    fun text(lang: String, key: String): String =
+        (i18n[lang] as? JsonObject)?.str(key)?.ifEmpty { null }
+            ?: (i18n["en"] as? JsonObject)?.str(key)?.ifEmpty { null }
+            ?: key
+
+    fun about(lang: String): String = description.str(lang).ifEmpty { description.str("en") }
+}
+
+@Serializable
+data class PluginUi(val settings: Boolean = false, val tab: Boolean = false)
+
+// Reading a plugin's free-form JSON answers.
+fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+fun JsonObject.flag(key: String): Boolean? = str(key).toBooleanStrictOrNull()
+
 // --- Audio ---------------------------------------------------------------
 @Serializable
 data class AudioState(
@@ -148,7 +227,7 @@ data class VizState(
     val installed: Boolean = false,
     val active: Boolean = false,
     val enabled: Boolean = false,
-    @SerialName("hdmi_connected") val hdmiConnected: Boolean = false,
+    @SerialName("hdmi_connected") val hdmiConnected: Boolean = true,
     val preset: String = "",
     val engine: String = "cava",
     val shader: String = "",
@@ -158,7 +237,19 @@ data class VizState(
     @SerialName("glsl_error") val glslError: String = "",
     val presets: List<VizPreset> = emptyList(),
     val shaders: List<VizShader> = emptyList(),
+    val norm: VizNorm? = null,
 )
+
+// No defaults here: this goes back to the panel as a whole, and fields equal to
+// their default are left out when encoding.
+@Serializable
+data class VizNorm(val custom: Boolean, val cava: NormCava, val glsl: NormGlsl)
+
+@Serializable
+data class NormCava(val autosens: Boolean, val sensitivity: Double)
+
+@Serializable
+data class NormGlsl(@SerialName("max_boost") val maxBoost: Double, val target: Double)
 
 @Serializable
 data class VizPreset(val id: String = "", val label: String = "")
@@ -182,6 +273,10 @@ data class LmsList(
     val items: List<LmsItem> = emptyList(),
     val verb: String = "",
     val error: String = "",
+    // plugin lists: a refusal with a message key, and the full length when paged
+    val ok: Boolean = true,
+    val message: String = "",
+    val total: Int = 0,
 )
 
 @Serializable
@@ -195,13 +290,20 @@ data class LmsItem(
     val id: String = "",
     val url: String = "",
     val fav: LmsFav? = null,
+    val header: Boolean = false,      // a group title, not an entry
+    val searchable: Boolean = false,  // TIDAL's search node
+    val playall: Boolean = false,     // an album / playlist: playable as a whole
+    val root: Boolean = false,        // Jellyfin: the title is a string key
+    val art: String = "",             // Jellyfin: cover id
+    val ctx: String = "",             // Jellyfin: the album / playlist of a track
+    val subtitle: String = "",        // filled in by the app
 )
 
 @Serializable
 data class LmsFav(val url: String = "", val title: String = "", val icon: String = "")
 
 @Serializable
-data class OkResp(val ok: Boolean = false)
+data class OkResp(val ok: Boolean = false, val error: String = "", val message: String = "")
 
 @Serializable
 data class RadioPlayRequest(

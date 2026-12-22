@@ -1,30 +1,29 @@
 package pl.synchrofazotron.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,7 +36,8 @@ import pl.synchrofazotron.ui.theme.Spacing
  * track (near-black on light, near-white on dark) with the active segment as a
  * surface-coloured thumb that slides between positions. Inactive labels are
  * muted; the active one takes the surface ink. Used for the Now/Radio/Viz tabs,
- * the Settings sections, and the viz engine picker.
+ * the Settings sections, and the viz engine picker. Segment widths follow the
+ * label lengths, so five tabs still fit on a phone.
  */
 @Composable
 fun SegTabs(
@@ -46,6 +46,7 @@ fun SegTabs(
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     fillWidth: Boolean = true,
+    compact: Boolean = false,
 ) {
     val selected = items.indexOfFirst { it.first == active }.coerceAtLeast(0)
     val pill = RoundedCornerShape(percent = 50)
@@ -55,24 +56,28 @@ fun SegTabs(
         shape = pill,
         modifier = if (fillWidth) modifier.fillMaxWidth() else modifier,
     ) {
-        BoxWithConstraints(Modifier.padding(Spacing.xs3).height(38.dp)) {
-            val segW = maxWidth / items.size
-            val thumbX by animateDpAsState(targetValue = segW * selected, label = "segThumb")
-            // Sliding active thumb.
-            Box(
-                Modifier
-                    .padding(start = thumbX)
-                    .width(segW)
-                    .fillMaxHeight()
-                    .shadow(3.dp, pill)
-                    .background(MaterialTheme.colorScheme.surface, pill),
-            )
+        val weights = items.map { it.second.length.coerceAtLeast(3) + 3f }
+        val total = weights.sum()
+        // fractions of the track, read while drawing: the slide costs no recomposition
+        val width = animateFloatAsState(weights[selected] / total, label = "segWidth")
+        val start = animateFloatAsState(weights.take(selected).sum() / total, label = "segThumb")
+        val thumb = MaterialTheme.colorScheme.surface
+        Box(
+            Modifier.padding(Spacing.xs3).height(if (compact) 30.dp else 38.dp).drawBehind {
+                drawRoundRect(
+                    color = thumb,
+                    topLeft = Offset(size.width * start.value, 0f),
+                    size = Size(size.width * width.value, size.height),
+                    cornerRadius = CornerRadius(size.height / 2),
+                )
+            },
+        ) {
             Row(Modifier.fillMaxSize()) {
                 items.forEachIndexed { i, (id, label) ->
                     val isSel = i == selected
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(weights[i])
                             .fillMaxHeight()
                             .clip(pill)
                             .clickable(
@@ -88,14 +93,14 @@ fun SegTabs(
                             textAlign = TextAlign.Center,
                             style = LocalTextStyle.current.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontSize = if (compact || items.size > 4) 13.sp else 14.sp,
                             ),
                             color = if (isSel) {
                                 MaterialTheme.colorScheme.onSurface
                             } else {
                                 MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.60f)
                             },
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier.padding(horizontal = 2.dp),
                         )
                     }
                 }

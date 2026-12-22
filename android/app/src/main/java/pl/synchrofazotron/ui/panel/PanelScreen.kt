@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopAccessDisabled
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
@@ -28,59 +29,116 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import pl.synchrofazotron.R
 import pl.synchrofazotron.core.PanelSession
-import pl.synchrofazotron.core.net.VizState
+import pl.synchrofazotron.core.prefs.DeviceStore
 import pl.synchrofazotron.ui.settings.RemotePlaceholder
 import pl.synchrofazotron.ui.settings.rememberRemote
 import pl.synchrofazotron.ui.components.Eq
 import pl.synchrofazotron.ui.components.SegTabs
 import pl.synchrofazotron.ui.components.primarySource
 import pl.synchrofazotron.ui.components.srcSub
-import pl.synchrofazotron.ui.radio.RadioTab
+import pl.synchrofazotron.ui.library.EmptyState
+import pl.synchrofazotron.ui.library.JELLYFIN
+import pl.synchrofazotron.ui.library.JellyfinTab
+import pl.synchrofazotron.ui.library.Libraries
+import pl.synchrofazotron.ui.library.RadioTab
+import pl.synchrofazotron.ui.library.TidalTab
+import pl.synchrofazotron.ui.library.appLang
 import pl.synchrofazotron.ui.theme.Spacing
-import java.net.URLEncoder
 
+/**
+ * The main tabs. TIDAL, Jellyfin and the visualizer come and go with the device
+ * (account connected, plugin installed, switched on). The last one used is
+ * remembered; [home] > 0 = somebody asked for "Now playing".
+ */
 @Composable
-fun PanelScreen(session: PanelSession, onOpenStudio: () -> Unit) {
-    val tabs = listOf(
-        "now" to stringResource(R.string.tab_now),
-        "radio" to stringResource(R.string.tab_radio),
-        "viz" to stringResource(R.string.tab_viz),
-    )
+fun PanelScreen(
+    session: PanelSession,
+    libraries: Libraries,
+    home: Int,
+    onHomeDone: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onOpenPlugins: () -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember { DeviceStore(context) }
+    val status = session.status.collectAsStateWithLifecycle()
+    // the status changes with every poll (the position moves), the tabs do not
+    val ready by remember(session) { derivedStateOf { status.value != null } }
+    val tidalTab by remember(session) { derivedStateOf { status.value?.tidalTab == true } }
+    val vizTab by remember(session) { derivedStateOf { status.value?.vizTab != false } }
+    val plugins by session.plugins.collectAsStateWithLifecycle()
+    val jellyfin = plugins?.plugins?.firstOrNull { it.id == JELLYFIN && it.error.isEmpty() && it.ui.tab }
+
+    val tabs = buildList {
+        add("now" to stringResource(R.string.tab_now))
+        add("radio" to stringResource(R.string.tab_radio))
+        if (tidalTab) add("tidal" to stringResource(R.string.tidal_head))
+        if (jellyfin != null) add(JELLYFIN to jellyfin.text(appLang(), "tab"))
+        if (vizTab) add("viz" to stringResource(R.string.tab_viz))
+    }
+    val ids = tabs.map { it.first }
     val pager = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
+
+    // Back to the last tab, once: it may need the status or the plugin list.
+    var wanted by rememberSaveable { mutableStateOf<String?>("") }
+    // taken here, not inside: the effect waits for the store, and by then the
+    // live state may be newer than the list of tabs it was started with
+    val complete = plugins != null && ready
+    LaunchedEffect(ids, complete) {
+        val w = wanted ?: return@LaunchedEffect
+        val target = w.ifEmpty { store.panelTab.first() }
+        wanted = target
+        val i = ids.indexOf(target)
+        if (i >= 0) pager.scrollToPage(i)
+        if (i >= 0 || complete) wanted = null
+    }
+    val shown = ids.getOrNull(pager.settledPage)
+    LaunchedEffect(shown, wanted) { if (wanted == null && shown != null) store.setPanelTab(shown) }
+    LaunchedEffect(home) {
+        if (home > 0) { wanted = null; pager.animateScrollToPage(0); onHomeDone() }
+    }
 
     Column(Modifier.fillMaxSize()) {
         SegTabs(
             items = tabs,
-            active = tabs[pager.currentPage].first,
+            active = ids[pager.targetPage.coerceIn(ids.indices)],
             onChange = { id ->
-                val idx = tabs.indexOfFirst { it.first == id }
-                if (idx >= 0) scope.launch { pager.animateScrollToPage(idx) }
+                wanted = null
+                scope.launch { pager.animateScrollToPage(ids.indexOf(id)) }
             },
             modifier = Modifier.padding(horizontal = Spacing.xs, vertical = Spacing.xs2),
         )
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
-            when (page) {
-                0 -> NowTab(session)
-                1 -> RadioTab(session)
+        // keyed: a tab that appears in the middle does not move you to another
+        HorizontalPager(state = pager, key = { ids[it] }, modifier = Modifier.weight(1f)) { page ->
+            val active = pager.currentPage == page
+            when (ids[page]) {
+                "now" -> NowTab(session)
+                "radio" -> RadioTab(libraries, active)
+                "tidal" -> TidalTab(libraries, active)
+                JELLYFIN -> jellyfin?.let { JellyfinTab(session, libraries, it, active, onOpenPlugins) }
                 else -> VizTab(session, onOpenStudio)
             }
         }
@@ -97,12 +155,7 @@ private fun NowTab(session: PanelSession) {
     // not only while playing (otherwise the square reads as an empty void).
     val hasTrack = p?.id == "lms" && p.detail.isNotBlank() && status?.lmsPlayerId?.isNotBlank() == true
     val artUrl = if (hasTrack) {
-        // each value encoded on its own (as the web app does): a title with a
-        // space, & or # otherwise breaks the inner URL and the cover is gone
-        val inner = "/music/current/cover.jpg?player=" +
-            URLEncoder.encode(status!!.lmsPlayerId, "UTF-8") +
-            "&_t=" + URLEncoder.encode(p!!.detail, "UTF-8")
-        "${session.baseUrl}/api/lms/art?path=" + URLEncoder.encode(inner, "UTF-8")
+        session.coverUrl(status!!.lmsPlayerId, p!!.detail)
     } else null
 
     Column(
@@ -199,6 +252,14 @@ private fun VizTab(session: PanelSession, onOpenStudio: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 12.dp))
+                    !v.hdmiConnected -> EmptyState(
+                        Icons.Filled.DesktopAccessDisabled,
+                        stringResource(R.string.viz_hdmi_off), stringResource(R.string.viz_hdmi_off_sub),
+                    )
+                    !v.enabled -> Text(stringResource(R.string.viz_off_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp))
                     else -> {
                         SegTabs(
                             items = listOf(
@@ -211,6 +272,10 @@ private fun VizTab(session: PanelSession, onOpenStudio: () -> Unit) {
                             },
                             modifier = Modifier.padding(top = 12.dp),
                         )
+                        if (v.engine == "glsl" && v.glslError.isNotBlank()) {
+                            Text(v.glslError, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+                        }
                         val items = if (v.engine == "glsl") v.shaders.map { it.id to it.label } else v.presets.map { it.id to it.label }
                         val current = if (v.engine == "glsl") v.shader else v.preset
                         FlowRow(

@@ -21,27 +21,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.em
 import pl.synchrofazotron.ui.theme.Spacing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.os.SystemClock
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,8 +58,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -69,7 +76,7 @@ import pl.synchrofazotron.core.net.StatusResponse
 @Composable
 fun PlayerBar(session: PanelSession, onHome: () -> Unit, modifier: Modifier = Modifier) {
     val status by session.status.collectAsStateWithLifecycle()
-    val volumes by session.volumes.collectAsStateWithLifecycle()
+    val pending by session.pending.collectAsStateWithLifecycle()
 
     val p = primarySource(status)
     val ctrlOff = !(p?.controllable == true && p.id.isNotBlank())
@@ -92,7 +99,9 @@ fun PlayerBar(session: PanelSession, onHome: () -> Unit, modifier: Modifier = Mo
         }
         scope.launch { progress.animateTo(target) }
     }
-    val open = progress.value > 0.5f
+    // derived: following the finger must not recompose the whole bar
+    val open by remember { derivedStateOf { progress.value > 0.5f } }
+    val showSheet by remember { derivedStateOf { progress.value > 0f } }
 
     // Same drag-to-follow gesture, reused on both the bottom handle and the
     // expanded sheet body, so you can drag the sheet itself down to collapse it.
@@ -120,17 +129,22 @@ fun PlayerBar(session: PanelSession, onHome: () -> Unit, modifier: Modifier = Mo
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(with(density) { (contentH * progress.value).toDp() })
                     .clipToBounds()
+                    .layout { measurable, constraints ->
+                        // the progress is read here, in the layout phase
+                        val sheet = measurable.measure(constraints.copy(minHeight = 0))
+                        layout(sheet.width, (contentH * progress.value).toInt()) { sheet.place(0, 0) }
+                    }
                     .then(dragHandle),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                        .onSizeChanged { contentH = it.height },
+                        // stays known after closing, for the next drag
+                        .onSizeChanged { if (it.height > 0) contentH = it.height },
                 ) {
-                    SourcesSheet(status = status, volumes = volumes, session = session)
+                    if (showSheet) SourcesSheet(status = status, session = session)
                 }
             }
             Row(
@@ -168,33 +182,115 @@ fun PlayerBar(session: PanelSession, onHome: () -> Unit, modifier: Modifier = Mo
                     }
                 }
                 IconButton(enabled = !ctrlOff, onClick = { p?.let { session.control(it.id, "prev") } }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "prev")
+                    Icon(Icons.Filled.SkipPrevious, stringResource(R.string.action_prev))
                 }
-                FilledIconButton(
-                    enabled = !ctrlOff,
-                    onClick = { p?.let { session.control(it.id, "toggle") } },
-                    modifier = Modifier.size(52.dp),
-                    colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.inverseOnSurface,
-                        contentColor = MaterialTheme.colorScheme.inverseSurface,
-                    ),
-                ) {
-                    Icon(
-                        if (p?.playing == true) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(26.dp),
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    FilledIconButton(
+                        enabled = !ctrlOff,
+                        onClick = { p?.let { session.control(it.id, "toggle") } },
+                        modifier = Modifier.size(52.dp),
+                        colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            contentColor = MaterialTheme.colorScheme.inverseSurface,
+                        ),
+                    ) {
+                        Icon(
+                            if (p?.playing == true) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (p?.playing == true) R.string.action_pause else R.string.action_play,
+                            ),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    // between the tap and the device doing something about it
+                    if (pending) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.5.dp,
+                            color = StatusGood,
+                            modifier = Modifier.size(52.dp),
+                        )
+                    }
                 }
                 IconButton(enabled = !ctrlOff, onClick = { p?.let { session.control(it.id, "next") } }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "next")
+                    Icon(Icons.Filled.SkipNext, stringResource(R.string.action_next))
                 }
             }
+            if (p != null && p.id == "lms" && p.duration > 0) SeekRow(p, session)
         }
     }
 }
 
+/**
+ * Track position. The device reports it with every poll; in between it runs on
+ * locally. A drag in progress is never disturbed by a poll.
+ */
 @Composable
-private fun SourcesSheet(status: StatusResponse?, volumes: Map<String, Int>, session: PanelSession) {
+private fun SeekRow(p: Source, session: PanelSession) {
+    var dragging by remember { mutableStateOf(false) }
+    var position by remember { mutableFloatStateOf(p.position.toFloat()) }
+    LaunchedEffect(p.position, p.playing, p.detail, dragging) {
+        if (dragging) return@LaunchedEffect
+        val from = SystemClock.elapsedRealtime()
+        while (true) {
+            val gone = if (p.playing) (SystemClock.elapsedRealtime() - from) / 1000.0 else 0.0
+            position = (p.position + gone).coerceAtMost(p.duration).toFloat()
+            if (!p.playing) break
+            delay(500)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = Spacing.sm, end = Spacing.sm, bottom = Spacing.xs3),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(clock(position.toDouble()), style = MaterialTheme.typography.labelSmall)
+        SlimSlider(
+            value = position,
+            max = p.duration.toFloat(),
+            enabled = p.canSeek,
+            onChange = { dragging = true; position = it },
+            onDone = { session.seek(position.toDouble()); dragging = false },
+            modifier = Modifier.weight(1f).padding(horizontal = Spacing.xs2),
+        )
+        Text(clock(p.duration), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** Slider in the bar's own ink, with a small round thumb and a thin track. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SlimSlider(
+    value: Float,
+    max: Float,
+    onChange: (Float) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val ink = LocalContentColor.current
+    Slider(
+        value = value.coerceIn(0f, max),
+        onValueChange = onChange,
+        onValueChangeFinished = onDone,
+        valueRange = 0f..max,
+        enabled = enabled,
+        thumb = {
+            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                if (enabled) Box(Modifier.size(14.dp).clip(CircleShape).background(ink))
+            }
+        },
+        track = {
+            val part = if (max > 0) (value / max).coerceIn(0f, 1f) else 0f
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(ink.copy(alpha = 0.28f))) {
+                Box(Modifier.fillMaxWidth(part).height(4.dp).background(ink))
+            }
+        },
+        modifier = modifier.height(32.dp),
+    )
+}
+
+@Composable
+private fun SourcesSheet(status: StatusResponse?, session: PanelSession) {
+    val volumes by session.volumes.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         // Wi-Fi + BT glance
         val ssid = status?.wifiSsid.orEmpty()
@@ -286,23 +382,21 @@ private fun DacOwnerBox(state: String, content: @Composable ColumnScope.() -> Un
 
 @Composable
 private fun VolumeRow(sourceId: String, value: Int, session: PanelSession) {
-    var dragging by remember { mutableStateOf(false) }
-    var local by remember { mutableFloatStateOf(value.toFloat()) }
-    if (!dragging) local = value.toFloat()
     Row(Modifier.fillMaxWidth().padding(top = Spacing.xs3), verticalAlignment = Alignment.CenterVertically) {
-        Text("${local.toInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.size(width = 40.dp, height = 20.dp))
-        Slider(
-            value = local,
-            onValueChange = { dragging = true; local = it },
-            onValueChangeFinished = { dragging = false; session.setVolume(sourceId, local.toInt()) },
-            valueRange = 0f..100f,
-            colors = SliderDefaults.colors(
-                thumbColor = LocalContentColor.current,
-                activeTrackColor = LocalContentColor.current,
-                inactiveTrackColor = LocalContentColor.current.copy(alpha = 0.3f),
-            ),
-            modifier = Modifier.weight(1f),
+        Icon(
+            Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = stringResource(R.string.volume_label),
+            modifier = Modifier.size(18.dp),
         )
+        // heard while dragging: the session sends one change at a time
+        SlimSlider(
+            value = value.toFloat(),
+            max = 100f,
+            onChange = { session.setVolume(sourceId, it.toInt()) },
+            onDone = {},
+            modifier = Modifier.weight(1f).padding(horizontal = Spacing.xs2),
+        )
+        Text("$value%", style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -334,12 +428,6 @@ private fun SheetRow(source: Source, emphasized: Boolean = false, onToggle: () -
         }
     }
 }
-
-// Status colors — identical across themes, like the web app's dots.
-private val StatusGood = Color(0xFF34D399)
-private val StatusWarn = Color(0xFFFBBF24)
-private val StatusDanger = Color(0xFFF87171)
-private val StatusNeutral = Color(0xFF9AA1AB)
 
 @Composable
 private fun GlanceItem(icon: ImageVector, dot: Color, text: String, modifier: Modifier = Modifier) {

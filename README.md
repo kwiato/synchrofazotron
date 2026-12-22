@@ -75,9 +75,12 @@ uninstall first when signatures mismatch):
   (notification, lock screen) and hardware volume keys. Also distributed via Play
   internal testing; the same UI works in any browser at `http://<pi>:8787`.
 - **[native-debug.apk](https://github.com/kwiato/synchrofazotron/releases/download/android-native-latest/native-debug.apk)**
-  — the native Kotlin/Compose app (work in progress): now-playing +
-  play/pause, hardware volume keys, Wi-Fi/Bluetooth settings, setup-AP
-  auto-detection.
+  — the native Kotlin/Compose app: now-playing with seek, radio, TIDAL and
+  Jellyfin browsers, Android media controls and hardware volume keys, all
+  device settings and the plugins (Jellyfin, PC and Remote Keyboard have
+  native cards, any other opens in the web panel), setup-AP auto-detection.
+  Still web-only: the visualizer preset and shader editing and the Bluetooth
+  debug report.
 
 **Obtainium:** add `https://github.com/kwiato/synchrofazotron` as a GitHub
 source — once per app, each with its own *Filter APKs by regular

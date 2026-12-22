@@ -6,6 +6,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
@@ -15,11 +16,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Typed client for the Synchrofazotron panel (http://<host>:8787). The panel
- * is CORS-open and unauthenticated (lives behind Tailscale/LAN). Slice 0 only
- * needs /healthz and /api/status; more endpoints land in later slices.
+ * is unauthenticated (it lives behind Tailscale/LAN).
  */
 class PanelClient(private val baseUrl: String) {
 
@@ -49,6 +52,8 @@ class PanelClient(private val baseUrl: String) {
         http.get("$baseUrl/api/i18n").body<I18nInfo>().device.ifBlank { null }
     }.getOrNull()
 
+    suspend fun info(): I18nInfo = http.get("$baseUrl/api/i18n").body()
+
     /** GET /api/status — the main poll. */
     suspend fun status(): StatusResponse = http.get("$baseUrl/api/status").body()
 
@@ -64,11 +69,61 @@ class PanelClient(private val baseUrl: String) {
     }
 
     /** POST /api/volume — absolute value or signed delta on a source. */
-    suspend fun setVolume(source: String, value: Int? = null, delta: Int? = null) {
+    suspend fun setVolume(source: String, value: Int? = null, delta: Int? = null): VolumeResult =
         http.post("$baseUrl/api/volume") {
             contentType(ContentType.Application.Json)
             setBody(VolumeRequest(source, value, delta))
-        }
+        }.body()
+
+    suspend fun seek(seconds: Double): OkResp =
+        http.post("$baseUrl/api/lms/seek") { json(buildJsonObject { put("seconds", seconds) }) }.body()
+
+    // --- Sources ---------------------------------------------------------
+    suspend fun sources(): SourcesState = http.get("$baseUrl/api/sources").body()
+
+    /** Starts / stops the services behind a source; can take a while. */
+    suspend fun sourceToggle(source: String, enable: Boolean): OkMessage =
+        http.post("$baseUrl/api/source/toggle") {
+            json(buildJsonObject { put("source", source); put("enable", enable) })
+            slow(40_000)
+        }.body()
+
+    // --- Plugins ---------------------------------------------------------
+    suspend fun plugins(): PluginsState = http.get("$baseUrl/api/plugins").body()
+
+    suspend fun pluginCatalog(): PluginCatalog =
+        http.get("$baseUrl/api/plugins/catalog") { slow(15_000) }.body()
+
+    /** [action] = install | uninstall; runs on the device, see [pluginJob]. */
+    suspend fun pluginRun(action: String, id: String): OkMessage =
+        http.post("$baseUrl/api/plugins/$action") {
+            json(buildJsonObject { put("id", id) })
+            slow(25_000)
+        }.body()
+
+    suspend fun pluginJob(): PluginJob = http.get("$baseUrl/api/plugins/job").body()
+
+    /** GET /api/p/<id><path> — a plugin's own API, free-form JSON. */
+    suspend fun pluginGet(id: String, path: String): JsonObject =
+        http.get("$baseUrl/api/p/$id$path") { slow(15_000) }.body()
+
+    suspend fun pluginPost(id: String, path: String, body: JsonObject): JsonObject =
+        http.post("$baseUrl/api/p/$id$path") { json(body); slow(25_000) }.body()
+
+    /** A plugin endpoint that answers with a list in the radio/TIDAL shape. */
+    suspend fun pluginList(id: String, path: String, params: Map<String, String>): LmsList =
+        http.get("$baseUrl/api/p/$id$path") {
+            params.forEach { (k, v) -> parameter(k, v) }
+            slow(15_000)
+        }.body()
+
+    private fun HttpRequestBuilder.json(body: JsonObject) {
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private fun HttpRequestBuilder.slow(ms: Long) {
+        timeout { requestTimeoutMillis = ms; socketTimeoutMillis = ms }
     }
 
     // --- Wi-Fi -----------------------------------------------------------
@@ -125,6 +180,11 @@ class PanelClient(private val baseUrl: String) {
         http.post("$baseUrl/api/bt/forget") {
             contentType(ContentType.Application.Json)
             setBody(MacRequest(mac))
+        }.body()
+
+    suspend fun btReconnect(enabled: Boolean, interval: Int): OkMessage =
+        http.post("$baseUrl/api/bt/reconnect") {
+            json(buildJsonObject { put("enabled", enabled); put("interval", interval) })
         }.body()
 
     // --- Audio -----------------------------------------------------------
@@ -193,6 +253,12 @@ class PanelClient(private val baseUrl: String) {
             setBody(VizScaleRequest(scale))
         }.body()
 
+    suspend fun vizNormalize(norm: VizNorm): OkMessage =
+        http.post("$baseUrl/api/viz/normalize") {
+            contentType(ContentType.Application.Json)
+            setBody(norm)
+        }.body()
+
     // --- LMS radio / favorites -------------------------------------------
     suspend fun lmsRadio(): LmsList = http.get("$baseUrl/api/lms/radio").body()
 
@@ -218,12 +284,14 @@ class PanelClient(private val baseUrl: String) {
         http.post("$baseUrl/api/lms/playurl") {
             contentType(ContentType.Application.Json)
             setBody(PlayUrlRequest(url, title))
+            slow(20_000)                    // the panel checks that the stream answers
         }.body()
 
     suspend fun lmsFavPlay(id: String, url: String, title: String): OkResp =
         http.post("$baseUrl/api/lms/favorites/play") {
             contentType(ContentType.Application.Json)
             setBody(FavPlayRequest(id, url, title))
+            slow(20_000)
         }.body()
 
     suspend fun lmsFavAdd(url: String, title: String, icon: String): OkResp =
@@ -239,6 +307,19 @@ class PanelClient(private val baseUrl: String) {
         }.body()
 
     // --- TIDAL -----------------------------------------------------------
+    suspend fun tidalBrowse(itemId: String, search: String = ""): LmsList =
+        http.get("$baseUrl/api/lms/tidal/browse") {
+            parameter("item_id", itemId)
+            if (search.isNotBlank()) parameter("search", search)
+            slow(15_000)
+        }.body()
+
+    suspend fun tidalPlay(itemId: String): OkResp =
+        http.post("$baseUrl/api/lms/tidal/play") {
+            json(buildJsonObject { put("item_id", itemId) })
+            slow(15_000)
+        }.body()
+
     suspend fun tidal(): TidalState = http.get("$baseUrl/api/tidal").body()
 
     suspend fun tidalInstall(): OkResp = http.post("$baseUrl/api/tidal/install").body()

@@ -2,7 +2,6 @@ package pl.synchrofazotron.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -36,6 +36,7 @@ fun Header(
 ) {
     val status by session.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val reconnecting by session.reconnecting.collectAsStateWithLifecycle()
     val secs = status?.pairSecondsLeft ?: 0
     val connected = status?.connected.orEmpty()
     val pairActive = secs > 0 || connected.isNotEmpty()
@@ -48,7 +49,15 @@ fun Header(
             modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onHome),
             size = 34.dp,
         )
-        Spacer(Modifier.weight(1f))
+        // which device this is, or that it has stopped answering
+        Text(
+            if (reconnecting) stringResource(R.string.now_reconnecting) else status?.deviceName.orEmpty(),
+            style = MaterialTheme.typography.titleSmall,
+            color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = Spacing.xs),
+        )
         if (secs > 0) {
             Text(
                 "${secs}s",

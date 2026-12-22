@@ -46,22 +46,22 @@
     <string name="lang_en">English</string>
 
     <!-- Card notes -->
-    <string name="note_wifi">Sieci trafiają do bazy DietPi i przeładowują się w locie — bez restartu. Sieci spoza zasięgu też można dodać.</string>
-    <string name="note_bt">Kliknij „Włącz parowanie", potem w telefonie wybierz to urządzenie. Sparowane łączą się same po starcie.</string>
+    <string name="note_wifi">Sieci trafiają do bazy DietPi i przeładowują się w locie, bez restartu. Sieci spoza zasięgu też można dodać.</string>
+    <string name="note_bt">Kliknij „Włącz parowanie”, potem w telefonie wybierz to urządzenie. Sparowane łączą się same po starcie.</string>
     <string name="note_audio">Którędy wychodzi dźwięk: DAC albo monitor po HDMI. Zmiana działa po restarcie.</string>
     <string name="note_device">Nazwa widoczna w apce, Bluetooth i AirPlay. Restart przerywa muzykę na około minutę.</string>
     <string name="note_tailscale">Zdalny dostęp do urządzenia przez Twoją sieć Tailscale.</string>
     <string name="note_update">Pobiera najnowszy Synchrofazotron z GitHuba (bezpieczne, ustawienia zostają).</string>
-    <string name="note_tidal">TIDAL przez wtyczkę LMS. Połącz konto raz — logujesz się w przeglądarce telefonu.</string>
+    <string name="note_tidal">TIDAL przez wtyczkę LMS. Połącz konto raz, logujesz się w przeglądarce telefonu.</string>
     <string name="note_app">Aktualizacja samej apki (sideload). Wymaga zgody na instalację z tej aplikacji.</string>
     <string name="note_volume">Głośność osobno dla każdego sterowalnego źródła.</string>
 
     <!-- Now playing -->
     <string name="now_title">Teraz gra</string>
-    <string name="now_nothing">Cisza — nic nie gra.</string>
+    <string name="now_nothing">Cisza, nic nie gra.</string>
     <string name="now_device">Urządzenie</string>
     <string name="now_change_device">Zmień urządzenie</string>
-    <string name="now_multi_warning">Kilka źródeł gra naraz — pierwsze zajmuje wyjście.</string>
+    <string name="now_multi_warning">Kilka źródeł gra naraz, pierwsze zajmuje wyjście.</string>
     <string name="now_reconnecting">Łączę ponownie…</string>
 
     <!-- Source states -->
@@ -86,12 +86,12 @@
 
     <!-- Ping (device card) -->
     <string name="ping">Ping</string>
-    <string name="ping_ok">Urządzenie odpowiada — %1$d ms</string>
+    <string name="ping_ok">Urządzenie odpowiada: %1$d ms</string>
     <string name="ping_fail">Brak odpowiedzi od urządzenia.</string>
 
     <!-- Setup mode (device broadcasting its fallback AP) -->
     <string name="setup_title">Konfiguracja urządzenia</string>
-    <string name="setup_body">Telefon jest połączony z siecią konfiguracyjną Synchrofazotronu. Wskaż sieć Wi-Fi, z którą urządzenie ma się łączyć — po zapisaniu przełączy się na nią i wróci do normalnej pracy.</string>
+    <string name="setup_body">Telefon jest połączony z siecią konfiguracyjną Synchrofazotronu. Wskaż sieć Wi-Fi, z którą urządzenie ma się łączyć. Po zapisaniu przełączy się na nią i wróci do normalnej pracy.</string>
     <string name="setup_dismiss">Zamknij</string>
 
     <!-- Wi-Fi -->
@@ -111,14 +111,14 @@
     <string name="wifi_switch_title">Zmiana sieci</string>
     <string name="wifi_switch_body">Połączyć z %1$s? Jeśli się nie uda, urządzenie samo wróci do poprzedniej sieci. Jeśli telefon jest w tej samej sieci, urządzenie może zniknąć stąd i pojawić się w nowej.</string>
     <string name="wifi_switch_btn">Połącz</string>
-    <string name="wifi_switching">Przełączam sieć — do minuty…</string>
-    <string name="wifi_switch_lost">Brak odpowiedzi — urządzenie pewnie zmieniło sieć. Poszukaj go tam.</string>
+    <string name="wifi_switching">Przełączam sieć, do minuty…</string>
+    <string name="wifi_switch_lost">Brak odpowiedzi, urządzenie pewnie zmieniło sieć. Poszukaj go tam.</string>
 
     <!-- Bluetooth -->
     <string name="bt_head">Bluetooth</string>
     <string name="bt_pair">Włącz parowanie</string>
-    <string name="bt_pairing_active">Parowanie aktywne — szukaj urządzenia (%1$d s)</string>
-    <string name="bt_none">Nic nie sparowano — użyj „Włącz parowanie".</string>
+    <string name="bt_pairing_active">Parowanie aktywne, szukaj urządzenia (%1$d s)</string>
+    <string name="bt_none">Nic nie sparowano. Użyj „Włącz parowanie”.</string>
     <string name="bt_connect">Połącz</string>
     <string name="bt_disconnect">Rozłącz</string>
     <string name="bt_forget">Zapomnij</string>
@@ -171,7 +171,7 @@
 
     <!-- Visualizer -->
     <string name="viz_head">Wizualizer (HDMI)</string>
-    <string name="viz_not_installed">Nie zainstalowany — odpal setup.sh z wizualizerem.</string>
+    <string name="viz_not_installed">Nie zainstalowany, uruchom setup.sh z wizualizerem.</string>
     <string name="viz_enable">Włączony</string>
     <string name="viz_engine_cava">Słupki (cava)</string>
     <string name="viz_engine_glsl">Shadery</string>
@@ -189,7 +189,7 @@
     <string name="tidal_connecting">Łączę…</string>
     <string name="tidal_code">Kod: %1$s</string>
     <string name="tidal_open_link">Otwórz link logowania</string>
-    <string name="tidal_await">Zaloguj się w przeglądarce, potem wróć — czekam…</string>
+    <string name="tidal_await">Zaloguj się w przeglądarce, potem wróć, czekam…</string>
     <string name="tidal_forget">Zapomnij</string>
     <string name="tidal_no_accounts">Brak połączonych kont.</string>
     <string name="tidal_show">Pokazuj TIDAL</string>
@@ -206,4 +206,99 @@
     <string name="radio_fav_remove">Usuń z ulubionych</string>
 
     <string name="lang_name">Polski</string>
+    <!-- Playback -->
+    <string name="action_prev">Poprzedni</string>
+    <string name="action_next">Następny</string>
+    <string name="volume_hud">Głośność: %1$s</string>
+    <string name="media_channel">Sterowanie odtwarzaniem</string>
+    <string name="play_failed">Nie udało się tego odtworzyć.</string>
+
+    <!-- Lists -->
+    <string name="play_all">Odtwórz całość</string>
+    <string name="search_clear">Wyczyść</string>
+    <string name="library_unavailable">Nie udało się wczytać listy.</string>
+    <string name="library_loading">Ładuję…</string>
+    <string name="library_more">Więcej (%1$d z %2$d)</string>
+    <string name="radio_search_start">Wpisz nazwę stacji albo gatunek.</string>
+    <string name="radio_fav_empty">Brak ulubionych. Stuknij gwiazdkę przy stacji, żeby ją dodać.</string>
+    <string name="radio_fav_added">Dodano do ulubionych.</string>
+    <string name="radio_fav_removed">Usunięto z ulubionych.</string>
+    <string name="radio_unreachable">Strumień tej stacji nie odpowiada, jej adres może być nieaktualny.</string>
+    <string name="tidal_search_hint">Szukaj w TIDAL…</string>
+
+    <!-- Long jobs -->
+    <string name="update_done">Zaktualizowano.</string>
+    <string name="update_failed">Aktualizacja nie wyszła. Szczegóły są na urządzeniu w /var/log/synchrofazotron-setup.log.</string>
+    <string name="device_rebooting">Restartuję, około minuty…</string>
+    <string name="device_rebooted">Urządzenie wróciło.</string>
+    <string name="device_reboot_lost">Urządzenie nie wróciło po restarcie.</string>
+    <string name="device_reboot_btn">Zrestartuj</string>
+
+    <!-- Sources -->
+    <string name="source_not_installed">Niezainstalowane na tym urządzeniu.</string>
+    <string name="source_disabled">Wyłączone. Przełącz, żeby używać tego źródła.</string>
+    <string name="source_off_title">Wyłączyć %1$s?</string>
+    <string name="source_off_body">Odtwarzanie z tego źródła się zatrzyma.</string>
+    <string name="source_off_btn">Wyłącz</string>
+    <string name="airplay_note">Na iPhonie, iPadzie albo Macu otwórz AirPlay i wybierz „%1$s”.</string>
+    <string name="lms_note">Serwer muzyki: radio, TIDAL i ulubione. Odtwarzacz nazywa się „%1$s”.</string>
+    <string name="lms_open">Otwórz panel LMS</string>
+    <string name="spotify_note">W aplikacji Spotify otwórz listę urządzeń i wybierz „%1$s”.</string>
+
+    <!-- Bluetooth, Wi-Fi, TIDAL, Tailscale, audio: confirmations and extras -->
+    <string name="bt_pair_failed">Nie udało się włączyć parowania.</string>
+    <string name="bt_forget_title">Zapomnieć urządzenie?</string>
+    <string name="bt_forget_body">„%1$s” będzie trzeba sparować od nowa.</string>
+    <string name="bt_reconnect">Łącz ponownie sparowane</string>
+    <string name="bt_reconnect_note">Tuż po starcie urządzenie i tak próbuje. Włącz, żeby próbowało dalej.</string>
+    <string name="bt_reconnect_interval">Co ile prób: %1$d s</string>
+    <string name="wifi_remove_title">Usunąć sieć?</string>
+    <string name="wifi_remove_body">Urządzenie zapomni „%1$s” razem z hasłem.</string>
+    <string name="tidal_expired">Link wygasł, spróbuj ponownie.</string>
+    <string name="tidal_forget_title">Odłączyć konto TIDAL?</string>
+    <string name="tidal_forget_body">Możesz zalogować się ponownie w każdej chwili.</string>
+    <string name="tidal_disconnect">Odłącz</string>
+    <string name="tailscale_off_title">Wyłączyć Tailscale?</string>
+    <string name="tailscale_off_body">Poza domem stracisz połączenie z urządzeniem, dopóki nie włączysz go z tej samej sieci.</string>
+    <string name="audio_testing">Gram sygnał…</string>
+    <string name="audio_hdmi_nodisplay">Brak monitora na HDMI. Dźwięku nie będzie, dopóki go nie podłączysz.</string>
+    <string name="audio_switch_title">Przełączyć wyjście dźwięku?</string>
+    <string name="audio_switch_body">Zmiana zadziała po restarcie urządzenia.</string>
+
+    <!-- Visualizer extras -->
+    <string name="viz_hdmi_off">HDMI niepodłączone</string>
+    <string name="viz_hdmi_off_sub">Podłącz monitor do portu HDMI, żeby zobaczyć wizualizer.</string>
+    <string name="viz_off_hint">Wizualizer jest wyłączony. Włącz go, żeby wybrać wygląd.</string>
+    <string name="norm_head">Normalizacja wizualizera</string>
+    <string name="norm_custom">Własne ustawienia</string>
+    <string name="norm_note">Wyłączone: domyślne wyrównywanie głośności obrazu. Eksperymentalne.</string>
+    <string name="norm_autosens">Automatyczna czułość</string>
+    <string name="norm_sensitivity">Czułość: %1$d</string>
+    <string name="norm_boost">Maksymalne podbicie: %1$d</string>
+    <string name="norm_target">Poziom docelowy: %1$d%%</string>
+
+    <!-- Plugins -->
+    <string name="nav_plugins">Wtyczki</string>
+    <string name="plugins_head">Zarządzanie wtyczkami</string>
+    <string name="plugins_note">Opcjonalne dodatki z repozytorium. Po instalacji i usunięciu panel na chwilę się restartuje.</string>
+    <string name="plugins_none_installed">Nie ma jeszcze żadnych wtyczek.</string>
+    <string name="plugins_add">Zainstaluj wtyczkę</string>
+    <string name="plugins_remove">Usuń</string>
+    <string name="plugins_remove_title">Usunąć wtyczkę %1$s?</string>
+    <string name="plugins_remove_body">Jej ustawienia zostaną na urządzeniu.</string>
+    <string name="plugins_installing">Instaluję: %1$s…</string>
+    <string name="plugins_removing">Usuwam: %1$s…</string>
+    <string name="plugins_installed">Zainstalowano: %1$s</string>
+    <string name="plugins_removed">Usunięto: %1$s</string>
+    <string name="plugins_failed">Zadanie wtyczki się nie powiodło.</string>
+    <string name="plugins_catalog_failed">Nie udało się pobrać katalogu wtyczek.</string>
+    <string name="plugins_all_installed">Wszystko z katalogu jest już zainstalowane.</string>
+    <string name="plugins_broken">Ta wtyczka nie załadowała się:</string>
+    <string name="plugins_dev">Panel testowy: wtyczek nie instaluje się stąd.</string>
+    <string name="plugins_web_only">Ta wtyczka nie ma jeszcze widoku w tej aplikacji.</string>
+    <string name="plugins_open_web">Otwórz panel w przeglądarce</string>
+
+    <!-- About -->
+    <string name="about_versions">Urządzenie %1$s · aplikacja %2$s (%3$s)</string>
+    <string name="about_credits">Na czym to stoi</string>
 </resources>

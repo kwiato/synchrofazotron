@@ -3,11 +3,14 @@ package pl.synchrofazotron.ui.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import android.os.SystemClock
 import androidx.compose.material.icons.Icons
@@ -34,8 +38,10 @@ import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import pl.synchrofazotron.BuildConfig
 import pl.synchrofazotron.R
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
@@ -80,36 +87,49 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import pl.synchrofazotron.core.PanelSession
+import pl.synchrofazotron.core.Tone
 import pl.synchrofazotron.core.prefs.DeviceStore
 import pl.synchrofazotron.core.update.AppUpdater
 import pl.synchrofazotron.ui.components.RingMark
 import pl.synchrofazotron.ui.components.SegTabs
+import pl.synchrofazotron.ui.components.StatusDanger
+import pl.synchrofazotron.ui.components.StatusGood
+import pl.synchrofazotron.ui.components.StatusWarn
+import pl.synchrofazotron.ui.library.Libraries
 import pl.synchrofazotron.ui.theme.Spacing
-import pl.synchrofazotron.core.net.AudioState
 import pl.synchrofazotron.core.net.BtDevice
-import pl.synchrofazotron.core.net.BtInfo
-import pl.synchrofazotron.core.net.TailscaleState
-import pl.synchrofazotron.core.net.TidalState
-import pl.synchrofazotron.core.net.VizState
-import pl.synchrofazotron.core.net.WifiInfo
+import pl.synchrofazotron.core.net.SourceGroup
+import pl.synchrofazotron.core.net.TidalAccount
 import pl.synchrofazotron.core.net.WifiNetwork
 import pl.synchrofazotron.core.net.WifiSaved
 
 @Composable
-fun SettingsScreen(session: PanelSession, onOpenStudio: () -> Unit, onChangeDevice: () -> Unit) {
+fun SettingsScreen(
+    session: PanelSession,
+    libraries: Libraries,
+    section: String,
+    onSection: (String) -> Unit,
+    onOpenStudio: () -> Unit,
+    onChangeDevice: () -> Unit,
+) {
     val sections = listOf(
         "customize" to stringResource(R.string.nav_customize),
         "connections" to stringResource(R.string.nav_connections),
         "config" to stringResource(R.string.nav_config),
+        "plugins" to stringResource(R.string.nav_plugins),
         "about" to stringResource(R.string.nav_about),
     )
-    val pager = rememberPagerState(initialPage = 0, pageCount = { sections.size }) // Customize first
+    val pager = rememberPagerState(
+        initialPage = sections.indexOfFirst { it.first == section }.coerceAtLeast(0),
+        pageCount = { sections.size },
+    )
     val scope = rememberCoroutineScope()
+    LaunchedEffect(pager.settledPage) { onSection(sections[pager.settledPage].first) }
 
     Column(Modifier.fillMaxSize()) {
         SegTabs(
             items = sections,
-            active = sections[pager.currentPage].first,
+            active = sections[pager.targetPage].first,
             onChange = { id ->
                 val idx = sections.indexOfFirst { it.first == id }
                 if (idx >= 0) scope.launch { pager.animateScrollToPage(idx) }
@@ -127,12 +147,13 @@ fun SettingsScreen(session: PanelSession, onOpenStudio: () -> Unit, onChangeDevi
                 when (page) {
                     0 -> {
                         AppearanceCard()
+                        VizCard(session, onOpenStudio)
                         VolumeCard(session)
                         AudioCard(session)
                     }
                     1 -> {
                         WifiCard(session)
-                        BluetoothCard(session)
+                        ConnectionCards(session)
                         TidalCard(session)
                     }
                     2 -> {
@@ -140,7 +161,9 @@ fun SettingsScreen(session: PanelSession, onOpenStudio: () -> Unit, onChangeDevi
                         TailscaleCard(session)
                         UpdateCard(session)
                         AppUpdateCard()
+                        NormalizeCard(session)
                     }
+                    3 -> PluginsSection(session, libraries)
                     else -> AboutCard(session)
                 }
                 Column(Modifier.padding(bottom = 24.dp)) {}
@@ -150,17 +173,23 @@ fun SettingsScreen(session: PanelSession, onOpenStudio: () -> Unit, onChangeDevi
 }
 
 @Composable
-private fun SectionCard(icon: ImageVector, title: String, content: @Composable () -> Unit) {
+internal fun SectionCard(
+    icon: ImageVector,
+    title: String,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = Spacing.base, vertical = Spacing.sm)) {
+        Column(Modifier.padding(Spacing.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
                 Text(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = Spacing.xs2),
+                    modifier = Modifier.weight(1f).padding(start = Spacing.xs2),
                 )
+                trailing?.invoke()
             }
             Column(Modifier.padding(top = Spacing.xs)) { content() }
         }
@@ -185,16 +214,24 @@ internal class Remote<T>(private val fetch: suspend () -> T?) {
     }
 }
 
-/** Loads on entry, again when the connection comes back, and when [refreshKey] changes. */
+/** Loads on entry, again when the connection comes back, when [refreshKey]
+ *  changes, and every [everyMs] while on screen (0 = no polling). */
 @Composable
 internal fun <T> rememberRemote(
     session: PanelSession,
     refreshKey: Any? = null,
+    everyMs: Long = 0,
     fetch: suspend () -> T?,
 ): Remote<T> {
     val remote = remember(session) { Remote(fetch) }
     val reconnecting by session.reconnecting.collectAsStateWithLifecycle()
-    LaunchedEffect(remote, reconnecting, refreshKey) { remote.reload() }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(remote, reconnecting, refreshKey, everyMs) {
+        if (everyMs <= 0) { remote.reload(); return@LaunchedEffect }
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { remote.reload(); delay(everyMs) }
+        }
+    }
     return remote
 }
 
@@ -220,7 +257,7 @@ internal fun RemotePlaceholder(remote: Remote<*>) {
 }
 
 @Composable
-private fun CardNote(text: String) {
+internal fun CardNote(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodySmall,
@@ -240,6 +277,7 @@ internal fun WifiCard(session: PanelSession) {
     var scanning by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<List<WifiNetwork>>(emptyList()) }
     var confirmNet by remember { mutableStateOf<WifiSaved?>(null) }
+    var removeNet by remember { mutableStateOf<WifiSaved?>(null) }
     var switching by remember { mutableStateOf(false) }
     var lost by remember { mutableStateOf(false) }
 
@@ -248,20 +286,33 @@ internal fun WifiCard(session: PanelSession) {
     SectionCard(Icons.Filled.Wifi, stringResource(R.string.wifi_head)) {
         CardNote(stringResource(R.string.note_wifi))
         if (info == null) { RemotePlaceholder(wifi); return@SectionCard }
-        val cur = info?.current
+        val cur = info.current
         Text(
             text = if (cur != null && cur.ssid.isNotBlank())
                 stringResource(R.string.wifi_current, cur.ssid)
             else stringResource(R.string.wifi_not_connected),
             style = MaterialTheme.typography.bodyMedium,
         )
+        val facts = listOfNotNull(
+            cur?.ip?.ifBlank { null },
+            cur?.signal?.let { "$it dBm" },
+            info.tailscaleIp.ifBlank { null }?.let { "Tailscale $it" },
+            info.hostname.ifBlank { null },
+        )
+        if (facts.isNotEmpty()) {
+            Text(
+                facts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         Text(
             text = stringResource(R.string.wifi_saved),
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
         )
-        val saved = info?.saved.orEmpty()
+        val saved = info.saved
         if (saved.isEmpty()) {
             Text(stringResource(R.string.wifi_no_saved), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -285,9 +336,7 @@ internal fun WifiCard(session: PanelSession) {
                     if (!isCurrent) {
                         TextButton(
                             enabled = !busy && !switching,
-                            onClick = {
-                                scope.launch { busy = true; session.removeWifi(net.slot); reload(); busy = false }
-                            },
+                            onClick = { removeNet = net },
                         ) { Text(stringResource(R.string.wifi_remove)) }
                     }
                 }
@@ -366,6 +415,18 @@ internal fun WifiCard(session: PanelSession) {
         }
     }
 
+    removeNet?.let { net ->
+        ConfirmDialog(
+            title = stringResource(R.string.wifi_remove_title),
+            text = stringResource(R.string.wifi_remove_body, net.ssid),
+            confirm = stringResource(R.string.wifi_remove),
+            onConfirm = {
+                removeNet = null
+                scope.launch { busy = true; session.removeWifi(net.slot); reload(); busy = false }
+            },
+            onDismiss = { removeNet = null },
+        )
+    }
     confirmNet?.let { net ->
         AlertDialog(
             onDismissRequest = { confirmNet = null },
@@ -396,7 +457,7 @@ internal fun WifiCard(session: PanelSession) {
 }
 
 @Composable
-private fun BluetoothCard(session: PanelSession) {
+internal fun BluetoothCard(session: PanelSession, group: SourceGroup?, onToggle: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val status by session.status.collectAsStateWithLifecycle()
     // The list follows the device: reloaded when a device connects or drops,
@@ -406,6 +467,7 @@ private fun BluetoothCard(session: PanelSession) {
     val remote = rememberRemote(session, refreshKey = status?.connected?.map { it.mac }) { session.fetchBt() }
     val bt = remote.value
     var busyMac by remember { mutableStateOf<String?>(null) }
+    var forget by remember { mutableStateOf<BtDevice?>(null) }
 
     suspend fun reload() = remote.reload()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -418,7 +480,10 @@ private fun BluetoothCard(session: PanelSession) {
     // the window has just closed: one more look at the final state
     LaunchedEffect(remote, pairing) { if (!pairing && remote.value != null) reload() }
 
-    SectionCard(Icons.Filled.Bluetooth, stringResource(R.string.bt_head)) {
+    SectionCard(
+        Icons.Filled.Bluetooth, stringResource(R.string.bt_head),
+        trailing = { SourceSwitch(group, onToggle) },
+    ) {
         CardNote(stringResource(R.string.note_bt))
         val secs = status?.pairSecondsLeft ?: 0
         Button(
@@ -455,10 +520,24 @@ private fun BluetoothCard(session: PanelSession) {
                     busy = busyMac == d.mac,
                     onConnect = { scope.launch { busyMac = d.mac; session.btConnect(d.mac); reload(); busyMac = null } },
                     onDisconnect = { scope.launch { busyMac = d.mac; session.btDisconnect(d.mac); reload(); busyMac = null } },
-                    onForget = { scope.launch { busyMac = d.mac; session.btForget(d.mac); reload(); busyMac = null } },
+                    onForget = { forget = d },
                 )
             }
         }
+        bt?.reconnect?.let { ReconnectSettings(session, it) }
+        SourceState(group)
+    }
+    forget?.let { d ->
+        ConfirmDialog(
+            title = stringResource(R.string.bt_forget_title),
+            text = stringResource(R.string.bt_forget_body, d.name.ifBlank { d.mac }),
+            confirm = stringResource(R.string.bt_forget),
+            onConfirm = {
+                forget = null
+                scope.launch { busyMac = d.mac; session.btForget(d.mac); reload(); busyMac = null }
+            },
+            onDismiss = { forget = null },
+        )
     }
 }
 
@@ -489,7 +568,7 @@ private fun BtRow(
     }
 }
 
-private fun openUrl(context: Context, url: String) {
+internal fun openUrl(context: Context, url: String) {
     runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -506,6 +585,7 @@ private fun TidalCard(session: PanelSession) {
     var authCode by remember { mutableStateOf<String?>(null) }
     var authLink by remember { mutableStateOf<String?>(null) }
     var awaiting by remember { mutableStateOf(false) }
+    var forget by remember { mutableStateOf<TidalAccount?>(null) }
 
     suspend fun reload() = remote.reload()
 
@@ -545,7 +625,7 @@ private fun TidalCard(session: PanelSession) {
             t.accounts.forEach { a ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(a.name.ifBlank { a.id }, Modifier.weight(1f))
-                    TextButton(onClick = { scope.launch { session.tidalForget(a.id); reload() } }) {
+                    TextButton(onClick = { forget = a }) {
                         Text(stringResource(R.string.tidal_forget))
                     }
                 }
@@ -581,12 +661,19 @@ private fun TidalCard(session: PanelSession) {
                             repeat(100) {
                                 delay(3_000)
                                 if (session.tidalAuthStatus(code)?.done == true) {
-                                    awaiting = false; authCode = null; authLink = null; reload()
+                                    awaiting = false; authCode = null; authLink = null
+                                    val before = t.accounts.size
+                                    reload()
+                                    // "done" also means the code has expired
+                                    if ((remote.value?.accounts?.size ?: 0) <= before) {
+                                        session.postNotice(R.string.tidal_expired, Tone.Warn)
+                                    }
                                     return@launch
                                 }
                             }
-                            awaiting = false
-                        }
+                            awaiting = false; authCode = null; authLink = null
+                            session.postNotice(R.string.tidal_expired, Tone.Warn)
+                        } else session.postNotice(R.string.load_failed, Tone.Danger)
                     }
                 },
             ) { Text(stringResource(R.string.tidal_connect)) }
@@ -597,54 +684,107 @@ private fun TidalCard(session: PanelSession) {
             Switch(checked = t.show, onCheckedChange = { on -> scope.launch { session.tidalShow(on); reload() } })
         }
     }
+    forget?.let { a ->
+        ConfirmDialog(
+            title = stringResource(R.string.tidal_forget_title),
+            text = stringResource(R.string.tidal_forget_body),
+            confirm = stringResource(R.string.tidal_disconnect),
+            onConfirm = { forget = null; scope.launch { session.tidalForget(a.id); reload() } },
+            onDismiss = { forget = null },
+        )
+    }
 }
 
 @Composable
 private fun AudioCard(session: PanelSession) {
     val scope = rememberCoroutineScope()
     val remote = rememberRemote(session) { session.fetchAudio() }
-    val audio = remote.value
     var busy by remember { mutableStateOf(false) }
-    suspend fun reload() = remote.reload()
+    var testing by remember { mutableStateOf(false) }
+    var switchTo by remember { mutableStateOf<String?>(null) }
+    var confirmReboot by remember { mutableStateOf(false) }
 
     SectionCard(Icons.Filled.Speaker, stringResource(R.string.audio_head)) {
         CardNote(stringResource(R.string.note_audio))
+        val audio = remote.value
         if (audio == null) { RemotePlaceholder(remote); return@SectionCard }
-        val out = audio?.output ?: ""
+        val out = audio.output
+        val noDisplay = !audio.hdmiConnected
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutputButton(stringResource(R.string.audio_dac), out == "dac", busy) {
-                scope.launch { busy = true; session.setAudio("dac"); reload(); busy = false }
-            }
-            OutputButton(stringResource(R.string.audio_hdmi), out == "hdmi", busy) {
-                scope.launch { busy = true; session.setAudio("hdmi"); reload(); busy = false }
-            }
+            OutputButton(
+                stringResource(R.string.audio_dac), out == "dac", busy,
+                dot = if (audio.cards["dac"] == true) StatusGood else StatusDanger,
+            ) { if (out != "dac") switchTo = "dac" }
+            OutputButton(
+                stringResource(R.string.audio_hdmi), out == "hdmi", busy,
+                // the card exists without a monitor too, but plays into nothing
+                dot = when {
+                    audio.cards["hdmi"] != true -> StatusDanger
+                    noDisplay -> StatusWarn
+                    else -> StatusGood
+                },
+            ) { if (out != "hdmi") switchTo = "hdmi" }
         }
-        if (audio?.rebootRequired == true) {
-            Text(
-                stringResource(R.string.audio_reboot_required),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+        if (out == "hdmi" && noDisplay) CardHint(stringResource(R.string.audio_hdmi_nodisplay))
+        if (audio.rebootRequired) {
+            CardHint(stringResource(R.string.audio_reboot_required), MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { confirmReboot = true }, modifier = Modifier.padding(top = 4.dp)) {
+                Text(stringResource(R.string.device_reboot))
+            }
         }
         OutlinedButton(
-            onClick = { scope.launch { session.testAudio() } },
+            enabled = !testing,
+            onClick = { scope.launch { testing = true; session.testAudio(); testing = false } },
             modifier = Modifier.padding(top = 8.dp),
         ) {
             Icon(Icons.Filled.NotificationsActive, null, Modifier.padding(end = 8.dp).size(18.dp))
-            Text(stringResource(R.string.audio_test))
+            Text(stringResource(if (testing) R.string.audio_testing else R.string.audio_test))
         }
     }
+    switchTo?.let { target ->
+        ConfirmDialog(
+            title = stringResource(R.string.audio_switch_title),
+            text = stringResource(R.string.audio_switch_body),
+            onConfirm = {
+                switchTo = null
+                scope.launch { busy = true; session.setAudio(target); remote.reload(); busy = false }
+            },
+            onDismiss = { switchTo = null },
+        )
+    }
+    if (confirmReboot) RebootDialog(session) { confirmReboot = false }
 }
 
 @Composable
-private fun OutputButton(label: String, selected: Boolean, busy: Boolean, onClick: () -> Unit) {
-    if (selected) {
-        Button(onClick = onClick, enabled = !busy) { Text(label) }
-    } else {
-        OutlinedButton(onClick = onClick, enabled = !busy) { Text(label) }
+private fun OutputButton(
+    label: String,
+    selected: Boolean,
+    busy: Boolean,
+    dot: Color? = null,
+    onClick: () -> Unit,
+) {
+    val content: @Composable RowScope.() -> Unit = {
+        if (dot != null) Box(Modifier.padding(end = 8.dp).size(8.dp).background(dot, CircleShape))
+        Text(label)
     }
+    if (selected) Button(onClick = onClick, enabled = !busy, content = content)
+    else OutlinedButton(onClick = onClick, enabled = !busy, content = content)
 }
+
+/** Small print under a control. */
+@Composable
+internal fun CardHint(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun RebootDialog(session: PanelSession, onClose: () -> Unit) = ConfirmDialog(
+    title = stringResource(R.string.device_reboot_title),
+    text = stringResource(R.string.device_reboot_confirm),
+    confirm = stringResource(R.string.device_reboot_btn),
+    onConfirm = { onClose(); session.reboot() },
+    onDismiss = onClose,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -716,45 +856,65 @@ private fun VolumeCard(session: PanelSession) {
 
 @Composable
 private fun VolumeRow(label: String, value: Int, onSet: (Int) -> Unit) {
-    var dragging by remember { mutableStateOf(false) }
-    var local by remember { mutableStateOf(value.toFloat()) }
-    LaunchedEffect(value, dragging) { if (!dragging) local = value.toFloat() }
     Column(Modifier.padding(vertical = 4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // heard while dragging: the session sends one change at a time
             androidx.compose.material3.Slider(
-                value = local,
-                onValueChange = { dragging = true; local = it },
-                onValueChangeFinished = { dragging = false; onSet(local.toInt()) },
+                value = value.toFloat(),
+                onValueChange = { onSet(it.toInt()) },
                 valueRange = 0f..100f,
                 modifier = Modifier.weight(1f),
             )
-            Text("${local.toInt()}%", style = MaterialTheme.typography.labelMedium,
+            Text("$value%", style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = 8.dp))
         }
     }
 }
 
+private val CREDITS = listOf(
+    "cava" to "https://github.com/karlstav/cava",
+    "glslViewer" to "https://github.com/patriciogonzalezvivo/glslViewer",
+    "Lyrion Music Server" to "https://github.com/LMS-Community/slimserver",
+    "Material Skin" to "https://github.com/CDrummond/lms-material",
+    "squeezelite" to "https://github.com/ralph-irving/squeezelite",
+    "Shairport Sync" to "https://github.com/mikebrady/shairport-sync",
+    "BlueALSA" to "https://github.com/arkq/bluez-alsa",
+    "bluez-tools" to "https://github.com/khvzak/bluez-tools",
+    "DietPi" to "https://github.com/MichaIng/DietPi",
+    "Tailscale" to "https://github.com/tailscale/tailscale",
+    "NumPy" to "https://github.com/numpy/numpy",
+    "Slimshader" to "https://github.com/ErikOostveen/Slimshader",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AboutCard(session: PanelSession) {
+    val context = LocalContext.current
+    val info by session.info.collectAsStateWithLifecycle()
     SectionCard(Icons.Filled.Info, "Synchrofazotron") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             RingMark(size = 72.dp, modifier = Modifier.padding(vertical = 8.dp))
         }
-        Text("app ${AppUpdater.currentSha}", style = MaterialTheme.typography.bodyMedium)
         Text(
-            "github.com/kwiato/synchrofazotron",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
+            stringResource(R.string.about_versions, info?.version.orEmpty().ifBlank { "?" },
+                BuildConfig.VERSION_NAME, AppUpdater.currentSha),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedButton(
+            onClick = { openUrl(context, "https://github.com/kwiato/synchrofazotron") },
             modifier = Modifier.padding(top = 8.dp),
-        )
+        ) { Text("github.com/kwiato/synchrofazotron") }
         Text(
-            "cava · glslViewer · Lyrion Music Server · Material Skin · squeezelite · " +
-                "Shairport Sync · BlueALSA · DietPi · Tailscale",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 12.dp),
+            stringResource(R.string.about_credits),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(top = 16.dp),
         )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CREDITS.forEach { (name, url) ->
+                AssistChip(onClick = { openUrl(context, url) }, label = { Text(name) })
+            }
+        }
     }
 }
 
@@ -860,14 +1020,7 @@ private fun DeviceCard(session: PanelSession, onChangeDevice: () -> Unit) {
         )
     }
 
-    if (confirmReboot) {
-        ConfirmDialog(
-            title = stringResource(R.string.device_reboot_title),
-            text = stringResource(R.string.device_reboot_confirm),
-            onConfirm = { confirmReboot = false; scope.launch { session.reboot() } },
-            onDismiss = { confirmReboot = false },
-        )
-    }
+    if (confirmReboot) RebootDialog(session) { confirmReboot = false }
 }
 
 @Composable
@@ -876,26 +1029,37 @@ private fun TailscaleCard(session: PanelSession) {
     val remote = rememberRemote(session) { session.fetchTailscale() }
     val ts = remote.value
     var busy by remember { mutableStateOf(false) }
-    suspend fun reload() = remote.reload()
+    var confirmOff by remember { mutableStateOf(false) }
+    fun set(on: Boolean) {
+        scope.launch { busy = true; session.setTailscale(on); remote.reload(); busy = false }
+    }
 
     SectionCard(Icons.Filled.Link, stringResource(R.string.tailscale_head)) {
         CardNote(stringResource(R.string.note_tailscale))
         if (ts == null) { RemotePlaceholder(remote); return@SectionCard }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                val ip = ts?.ip.orEmpty()
+                val ip = ts.ip
                 if (ip.isNotBlank()) {
                     Text(stringResource(R.string.tailscale_ip, ip), style = MaterialTheme.typography.bodyMedium)
                 }
             }
             Switch(
-                checked = ts?.active == true,
-                enabled = !busy && ts?.installed == true,
-                onCheckedChange = { on ->
-                    scope.launch { busy = true; session.setTailscale(on); reload(); busy = false }
-                },
+                checked = ts.active,
+                enabled = !busy && ts.installed,
+                onCheckedChange = { on -> if (on) set(true) else confirmOff = true },
             )
         }
+        if (!ts.installed) CardHint(stringResource(R.string.source_not_installed))
+    }
+    if (confirmOff) {
+        ConfirmDialog(
+            title = stringResource(R.string.tailscale_off_title),
+            text = stringResource(R.string.tailscale_off_body),
+            confirm = stringResource(R.string.source_off_btn),
+            onConfirm = { confirmOff = false; set(false) },
+            onDismiss = { confirmOff = false },
+        )
     }
 }
 
@@ -905,7 +1069,8 @@ private fun UpdateCard(session: PanelSession) {
     var checking by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     var confirmUpdate by remember { mutableStateOf(false) }
-    var running by remember { mutableStateOf(false) }
+    val work by session.work.collectAsStateWithLifecycle()
+    val running = work != null
 
     SectionCard(Icons.Filled.SystemUpdate, stringResource(R.string.update_head)) {
         CardNote(stringResource(R.string.note_update))
@@ -941,10 +1106,8 @@ private fun UpdateCard(session: PanelSession) {
             "fail" -> stringResource(R.string.update_checkfail)
             else -> null
         }
-        if (running) {
-            Text(stringResource(R.string.update_running), style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp))
-        } else if (msg != null) {
+        // the run itself reports in the Droplet, on every screen
+        if (msg != null && !running) {
             Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         }
     }
@@ -953,24 +1116,8 @@ private fun UpdateCard(session: PanelSession) {
         ConfirmDialog(
             title = stringResource(R.string.update_title),
             text = stringResource(R.string.update_confirm),
-            onConfirm = {
-                confirmUpdate = false
-                running = true
-                scope.launch {
-                    // not started (refused / no answer): do not sit on "running"
-                    if (session.updateRun()?.ok != true) { running = false; return@launch }
-                    // The panel restarts during an update, so polls fail for a
-                    // while: wait until it answers "not running" again, for at
-                    // most 15 minutes.
-                    delay(5000)
-                    repeat(180) {
-                        val st = session.updateStatus()
-                        if (st != null && !st.running) { running = false; return@launch }
-                        delay(5000)
-                    }
-                    running = false
-                }
-            },
+            confirm = stringResource(R.string.update_run),
+            onConfirm = { confirmUpdate = false; result = null; session.runUpdate() },
             onDismiss = { confirmUpdate = false },
         )
     }
@@ -1011,6 +1158,8 @@ private fun VizCard(session: PanelSession, onOpenStudio: () -> Unit) {
                 scope.launch { session.vizEngine("glsl", v.shader.ifBlank { v.shaders.firstOrNull()?.id ?: "" }); reload() }
             }
         }
+        if (!v.hdmiConnected) CardHint(stringResource(R.string.viz_hdmi_off_sub))
+        if (v.engine == "glsl" && v.glslError.isNotBlank()) CardHint(v.glslError, MaterialTheme.colorScheme.error)
         if (v.engine == "cava") {
             ChipRow(stringResource(R.string.viz_preset), v.presets.map { it.id to it.label }, v.preset) {
                 scope.launch { session.vizPreset(it); reload() }
@@ -1117,12 +1266,18 @@ private fun AppUpdateCard() {
 }
 
 @Composable
-private fun ConfirmDialog(title: String, text: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String = stringResource(R.string.common_confirm),
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(text) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.common_confirm)) } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }

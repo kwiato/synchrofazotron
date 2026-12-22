@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -27,6 +28,7 @@ class DeviceStore(private val context: Context) {
 
     private val baseKey = stringPreferencesKey("base_url")
     private val themeKey = stringPreferencesKey("theme")
+    private val tabKey = stringPreferencesKey("panel_tab")
     private val knownKey = stringPreferencesKey("known_devices")
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -34,6 +36,19 @@ class DeviceStore(private val context: Context) {
 
     /** "system" | "mono-light" | "mono-dark" | "neon". */
     val theme: Flow<String> = context.dataStore.data.map { it[themeKey] ?: "system" }
+
+    /** The main tab used last, reopened on the next start. */
+    val panelTab: Flow<String> = context.dataStore.data.map { it[tabKey] ?: "now" }
+
+    suspend fun setPanelTab(id: String) {
+        context.dataStore.edit { it[tabKey] = id }
+    }
+
+    class Saved(val baseUrl: String?, val theme: String)
+
+    /** What the first frame needs, in one read. */
+    suspend fun snapshot(): Saved =
+        context.dataStore.data.first().let { Saved(it[baseKey], it[themeKey] ?: "system") }
 
     suspend fun setBaseUrl(url: String) {
         context.dataStore.edit { it[baseKey] = url }

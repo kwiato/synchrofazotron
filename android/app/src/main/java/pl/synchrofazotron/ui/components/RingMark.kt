@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
@@ -47,9 +48,11 @@ fun RingMark(modifier: Modifier = Modifier, size: Dp = 28.dp, color: Color = Loc
         animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Reverse),
         label = "hue",
     )
-    val accent = lerp(ShimmerCyan, ShimmerMagenta, hue)
-
-    Canvas(modifier = modifier.size(size)) {
+    // sweep and hue are read only while drawing, in a layer of their own: the
+    // shimmer never recomposes or redraws anything around it
+    Canvas(modifier = modifier.size(size).graphicsLayer()) {
+        val accent = lerp(ShimmerCyan, ShimmerMagenta, hue)
+        val at = sweep
         val s = this.size.minDimension / 124f
         val w = 6f * s
         val h = 10f * s
@@ -60,7 +63,7 @@ fun RingMark(modifier: Modifier = Modifier, size: Dp = 28.dp, color: Color = Loc
                 val deg = arc + off
                 for (rowR in ROWS) {
                     val r = rowR * s
-                    val diff = abs(deg - sweep) % 360.0
+                    val diff = abs(deg - at) % 360.0
                     val dist = minOf(diff, 360.0 - diff)
                     val hot = (1f - (dist / 40.0).toFloat()).coerceIn(0f, 1f)
                     val segColor = lerp(color, accent, hot)

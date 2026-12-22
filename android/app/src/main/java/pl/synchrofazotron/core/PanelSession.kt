@@ -1,5 +1,6 @@
 package pl.synchrofazotron.core
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,11 +10,36 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import pl.synchrofazotron.R
+import pl.synchrofazotron.core.net.I18nInfo
+import pl.synchrofazotron.core.net.LmsList
 import pl.synchrofazotron.core.net.OkMessage
+import pl.synchrofazotron.core.net.OkResp
 import pl.synchrofazotron.core.net.PanelClient
+import pl.synchrofazotron.core.net.PluginsState
 import pl.synchrofazotron.core.net.StatusResponse
+import pl.synchrofazotron.core.net.VizNorm
+import pl.synchrofazotron.core.net.flag
+import java.net.URLEncoder
+
+enum class Tone { Neutral, Good, Warn, Danger }
+
+/** One line of feedback for the Droplet: the device's own [text] or our [res]. */
+data class Notice(
+    val text: String = "",
+    @StringRes val res: Int? = null,
+    val arg: String = "",
+    val tone: Tone = Tone.Neutral,
+)
+
+/** The sources whose volume and transport the phone takes over. Not Bluetooth:
+ *  that is usually this very phone, which already controls its own playback. */
+val REMOTE_SOURCES = setOf("lms", "airplay")
+const val VOLUME_STEP = 5
 
 /**
  * Central live state for one connected device: polls /api/status + /api/volume,
@@ -32,6 +58,12 @@ class PanelSession(
     private val _volumes = MutableStateFlow<Map<String, Int>>(emptyMap())
     val volumes: StateFlow<Map<String, Int>> = _volumes.asStateFlow()
 
+    private val _plugins = MutableStateFlow<PluginsState?>(null)
+    val plugins: StateFlow<PluginsState?> = _plugins.asStateFlow()
+
+    private val _info = MutableStateFlow<I18nInfo?>(null)
+    val info: StateFlow<I18nInfo?> = _info.asStateFlow()
+
     private val _reconnecting = MutableStateFlow(false)
     val reconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
 
@@ -39,14 +71,24 @@ class PanelSession(
     private val _volumeHud = MutableStateFlow<Int?>(null)
     val volumeHud: StateFlow<Int?> = _volumeHud.asStateFlow()
 
-    /** Transient feedback message (the Droplet), from mutating-endpoint replies. */
-    private val _notice = MutableStateFlow<String?>(null)
-    val notice: StateFlow<String?> = _notice.asStateFlow()
+    /** Transient feedback (the Droplet). */
+    private val _notice = MutableStateFlow<Notice?>(null)
+    val notice: StateFlow<Notice?> = _notice.asStateFlow()
     private var noticeJob: Job? = null
 
-    fun postNotice(msg: String?) {
-        if (msg.isNullOrBlank()) return
-        _notice.value = msg
+    /** A long job on the device (update, reboot): what to say while it runs. */
+    private val _work = MutableStateFlow<Notice?>(null)
+    val work: StateFlow<Notice?> = _work.asStateFlow()
+
+    fun postNotice(msg: String?, tone: Tone = Tone.Neutral) {
+        if (!msg.isNullOrBlank()) show(Notice(text = msg, tone = tone))
+    }
+
+    fun postNotice(@StringRes res: Int, tone: Tone = Tone.Neutral, arg: String = "") =
+        show(Notice(res = res, arg = arg, tone = tone))
+
+    private fun show(n: Notice) {
+        _notice.value = n
         noticeJob?.cancel()
         noticeJob = scope.launch { delay(3500); _notice.value = null }
     }
@@ -73,127 +115,398 @@ class PanelSession(
     }
 
     private suspend fun pollLoop() {
+        var tick = 0
         while (true) {
-            val s = withContext(Dispatchers.IO) { runCatching { client.status() }.getOrNull() }
-            if (s != null) {
-                _status.value = s
-                _reconnecting.value = false
-            } else if (_status.value != null) {
-                _reconnecting.value = true
-            }
-            val v = withContext(Dispatchers.IO) { runCatching { client.volume() }.getOrNull() }
-            if (v != null) _volumes.value = v.volumes
+            val back = refreshStatus() && _reconnecting.value
+            if (_status.value != null && _info.value == null) io { client.info() }?.let { _info.value = it }
+            // plugins change rarely: on entry, after a lost connection, once a minute
+            if (_plugins.value == null || back || tick % 20 == 0) loadPlugins()
+            if (tick == 0) resumeUpdate()
+            if (back) _reconnecting.value = false
+            refreshVolumes()
+            tick++
             delay(3_000)
         }
     }
 
-    fun control(source: String, action: String) {
-        scope.launch {
-            withContext(Dispatchers.IO) { runCatching { client.control(source, action) } }
-            refreshSoon()
+    private suspend fun refreshStatus(): Boolean {
+        val s = io { client.status() }
+        if (s == null) {
+            if (_status.value != null) _reconnecting.value = true
+            return false
+        }
+        _status.value = s
+        if (_pending.value && signature(s) != pendingFrom) endPending()
+        return true
+    }
+
+    private suspend fun refreshVolumes() {
+        val asked = System.nanoTime()
+        val v = io { client.volume() } ?: return
+        // an answer older than the last change here would make the slider jump back
+        if (!volumeBusy && asked > volumeChangedAt) _volumes.value = v.volumes
+    }
+
+    // --- transport ---------------------------------------------------------
+
+    /** True between a tap (play, next, a station) and the device reacting. */
+    private val _pending = MutableStateFlow(false)
+    val pending: StateFlow<Boolean> = _pending.asStateFlow()
+    private var pendingFrom = ""
+    private var pendingJob: Job? = null
+
+    private fun signature(s: StatusResponse?): String {
+        val p = s?.sources?.let { list -> list.firstOrNull { it.playing } ?: list.firstOrNull() }
+        return if (p == null) "" else "${p.id}|${p.playing}|${p.detail}"
+    }
+
+    @Synchronized
+    private fun beginPending() {
+        pendingFrom = signature(_status.value)
+        _pending.value = true
+        pendingJob?.cancel()
+        pendingJob = scope.launch {
+            // look more often than the usual poll; give up after 12 s
+            repeat(12) { delay(if (it == 0) 500 else 1_000); refreshStatus() }
+            _pending.value = false
         }
     }
 
-    /** Hardware-key nudge: optimistic HUD + POST a delta to the primary source. */
-    fun nudgeVolume(delta: Int): Boolean {
-        val target = primarySource() ?: return false
-        val current = _volumes.value[target] ?: 50
-        val next = (current + delta).coerceIn(0, 100)
-        _volumes.value = _volumes.value.toMutableMap().apply { put(target, next) }
-        _volumeHud.value = next
+    @Synchronized
+    private fun endPending() {
+        _pending.value = false
+        pendingJob?.cancel()
+    }
+
+    fun control(source: String, action: String) {
+        beginPending()
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { client.setVolume(target, delta = delta) } }
-            delay(1_200)
-            if (_volumeHud.value == next) _volumeHud.value = null
+            if (io { client.control(source, action) } == null) {
+                endPending()
+                postNotice(R.string.load_failed, Tone.Danger)
+            }
         }
+    }
+
+    fun seek(seconds: Double) {
+        _status.update { s ->
+            s?.copy(sources = s.sources.map { if (it.id == "lms") it.copy(position = seconds) else it })
+        }
+        scope.launch {
+            io { client.seek(seconds) }
+            delay(500)
+            refreshStatus()
+        }
+    }
+
+    /** Starts something from a list, saying so when it goes nowhere. */
+    private fun play(request: suspend () -> OkResp) {
+        beginPending()
+        scope.launch {
+            val r = io(request)
+            if (r?.ok == true) return@launch
+            endPending()
+            postNotice(
+                when {
+                    r == null -> R.string.load_failed
+                    r.error == "unreachable" -> R.string.radio_unreachable
+                    else -> R.string.play_failed
+                },
+                Tone.Danger,
+            )
+        }
+    }
+
+    fun playUrl(url: String, title: String) = play { client.lmsPlayUrl(url, title) }
+    fun playRadio(verb: String, itemId: String) = play { client.lmsRadioPlay(verb, itemId) }
+    fun playFavorite(id: String, url: String, title: String) = play { client.lmsFavPlay(id, url, title) }
+    fun playTidal(itemId: String) = play { client.tidalPlay(itemId) }
+
+    /** Plays through a plugin; [explain] turns its message key into text. */
+    fun playPlugin(id: String, body: JsonObject, explain: (JsonObject?) -> Pair<String, Tone>) {
+        beginPending()
+        scope.launch {
+            val r = io { client.pluginPost(id, "/play", body) }
+            if (r?.flag("ok") == true) return@launch
+            endPending()
+            val (text, tone) = explain(r)
+            postNotice(text, tone)
+        }
+    }
+
+    // --- volume ------------------------------------------------------------
+    // Holding a key or dragging a slider makes a stream of changes. One request
+    // is out at a time; what piles up meanwhile goes in the next one.
+
+    private val volumeLock = Any()
+    private var pendingValue: Pair<String, Int>? = null
+    private var pendingDelta: Pair<String, Int>? = null
+    @Volatile private var volumeBusy = false
+    @Volatile private var volumeChangedAt = 0L
+    private var hudJob: Job? = null
+
+    /**
+     * Hardware-key nudge. False = not ours (nothing to control, or Bluetooth is
+     * playing), so the key moves the phone's own volume. Sent as a delta: right
+     * even when the level known here is old.
+     */
+    fun nudgeVolume(delta: Int): Boolean {
+        val target = volumeTarget() ?: return false
+        val shown = ((_volumes.value[target] ?: 50) + delta).coerceIn(0, 100)
+        synchronized(volumeLock) {
+            val v = pendingValue
+            if (v != null && v.first == target) {
+                pendingValue = target to (v.second + delta).coerceIn(0, 100)
+            } else {
+                pendingDelta = target to (pendingDelta?.takeIf { it.first == target }?.second ?: 0) + delta
+            }
+        }
+        showVolume(target, shown)
+        showHud(shown)
+        flushVolume()
         return true
     }
 
     fun setVolume(source: String, value: Int) {
-        _volumes.value = _volumes.value.toMutableMap().apply { put(source, value.coerceIn(0, 100)) }
+        val v = value.coerceIn(0, 100)
+        synchronized(volumeLock) { pendingValue = source to v; pendingDelta = null }
+        showVolume(source, v)
+        flushVolume()
+    }
+
+    private fun showVolume(source: String, value: Int) {
+        volumeChangedAt = System.nanoTime()
+        _volumes.update { it + (source to value) }
+    }
+
+    private fun showHud(value: Int) {
+        _volumeHud.value = value
+        hudJob?.cancel()
+        hudJob = scope.launch { delay(1_500); _volumeHud.value = null }
+    }
+
+    private fun flushVolume() {
+        val (source, value, delta) = synchronized(volumeLock) {
+            if (volumeBusy) return
+            val v = pendingValue
+            val d = pendingDelta
+            pendingValue = null
+            pendingDelta = null
+            when {
+                v != null -> Triple(v.first, v.second, null)
+                d != null -> Triple(d.first, null, d.second)
+                else -> return
+            }.also { volumeBusy = true }
+        }
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { client.setVolume(source, value = value) } }
+            val r = io { client.setVolume(source, value, delta) }
+            val more = synchronized(volumeLock) {
+                volumeBusy = false
+                pendingValue != null || pendingDelta != null
+            }
+            if (!more && r?.value != null) {
+                showVolume(source, r.value)
+                if (_volumeHud.value != null) showHud(r.value)
+            }
+            flushVolume()
         }
     }
 
-    /** The source hardware volume keys act on: a playing controllable source
-     *  that exposes a volume, else any controllable one that does. */
-    fun primarySource(): String? {
-        val s = _status.value ?: return null
-        val vol = _volumes.value
-        return s.sources.firstOrNull { it.playing && it.controllable && vol.containsKey(it.id) }?.id
-            ?: s.sources.firstOrNull { it.controllable && vol.containsKey(it.id) }?.id
-            ?: vol.keys.firstOrNull()
+    /** The source the volume keys act on: the one the player bar follows. */
+    private fun volumeTarget(): String? {
+        val list = _status.value?.sources ?: return null
+        val p = list.firstOrNull { it.playing } ?: list.firstOrNull() ?: return null
+        return p.id.takeIf { p.controllable && it in REMOTE_SOURCES }
     }
 
-    private fun refreshSoon() {
+    // --- long jobs: update, reboot, plugins ---------------------------------
+
+    /** Updates the device; survives leaving the settings screen. */
+    fun runUpdate() {
+        if (_work.value != null) return
+        _work.value = Notice(res = R.string.update_running)
         scope.launch {
-            delay(500)
-            val s = withContext(Dispatchers.IO) { runCatching { client.status() }.getOrNull() }
-            if (s != null) _status.value = s
+            val r = io { client.updateRun() }
+            if (r?.ok != true) {
+                _work.value = null
+                if (r == null) postNotice(R.string.load_failed, Tone.Danger)
+                else postNotice(r.message, Tone.Danger)
+                return@launch
+            }
+            delay(3_000)
+            watchUpdate()
         }
     }
 
-    /** Immediate status + volume fetch (pull-to-refresh). */
-    suspend fun refreshNow() {
-        val s = io { client.status() }
-        if (s != null) { _status.value = s; _reconnecting.value = false }
-        val v = io { client.volume() }
-        if (v != null) _volumes.value = v.volumes
+    /** Picks up an update started before the app was opened, or elsewhere. */
+    private fun resumeUpdate() {
+        scope.launch {
+            if (_work.value != null || io { client.updateStatus() }?.running != true) return@launch
+            _work.value = Notice(res = R.string.update_running)
+            watchUpdate()
+        }
     }
 
-    // On-demand data (not part of the fast poll) — one shared client, IO-bound.
+    private suspend fun watchUpdate() {
+        // the panel restarts midway, so no answer just means "keep waiting"
+        repeat(300) {
+            val st = io { client.updateStatus() }
+            if (st != null && !st.running) {
+                _work.value = null
+                _info.value = null                  // the version has changed
+                if (st.failed) postNotice(R.string.update_failed, Tone.Danger)
+                else postNotice(R.string.update_done, Tone.Good)
+                return
+            }
+            delay(3_000)
+        }
+        _work.value = null
+        postNotice(R.string.update_failed, Tone.Danger)
+    }
+
+    fun reboot() {
+        if (_work.value != null) return
+        _work.value = Notice(res = R.string.device_rebooting)
+        scope.launch {
+            io { client.reboot() }
+            var wentDown = false
+            val deadline = System.nanoTime() + 4 * 60_000_000_000L
+            while (System.nanoTime() < deadline) {
+                delay(2_000)
+                val up = client.health()
+                if (!up) wentDown = true
+                if (up && wentDown) {
+                    _work.value = null
+                    postNotice(R.string.device_rebooted, Tone.Good)
+                    return@launch
+                }
+            }
+            _work.value = null
+            postNotice(R.string.device_reboot_lost, Tone.Danger)
+        }
+    }
+
+    suspend fun loadPlugins() {
+        io { client.plugins() }?.let { _plugins.value = it }
+    }
+
+    /** [action] = install | uninstall. Done when the device's list has changed. */
+    fun runPluginJob(action: String, id: String, name: String) {
+        if (_work.value != null) return
+        val install = action == "install"
+        _work.value = Notice(res = if (install) R.string.plugins_installing else R.string.plugins_removing, arg = name)
+        scope.launch {
+            fun ids(p: PluginsState?) = p?.plugins?.map { it.id }?.toSet()
+            val before = ids(_plugins.value)
+            val r = io { client.pluginRun(action, id) }
+            var ok = false
+            if (r?.ok == true) {
+                for (i in 0 until 90) {             // three minutes
+                    delay(2_000)
+                    val job = io { client.pluginJob() }     // null: the panel is restarting
+                    if (job?.running == true) continue
+                    if (job?.failed == true) break
+                    val now = io { client.plugins() } ?: continue
+                    if (ids(now) != before) { _plugins.value = now; ok = true; break }
+                }
+            }
+            _work.value = null
+            when {
+                ok -> postNotice(if (install) R.string.plugins_installed else R.string.plugins_removed, Tone.Good, name)
+                r != null && !r.ok -> postNotice(r.message, Tone.Danger)
+                else -> postNotice(R.string.plugins_failed, Tone.Danger)
+            }
+        }
+    }
+
+    suspend fun pluginCatalog() = io { client.pluginCatalog() }
+    suspend fun pluginGet(id: String, path: String) = io { client.pluginGet(id, path) }
+    suspend fun pluginPost(id: String, path: String, body: JsonObject = JsonObject(emptyMap())) =
+        io { client.pluginPost(id, path, body) }
+    suspend fun pluginList(id: String, path: String, params: Map<String, String>) =
+        io { client.pluginList(id, path, params) }
+
+    // --- on-demand data (not part of the poll) ------------------------------
     /** Simplest liveness check; true = the panel answered. */
     suspend fun ping() = io { client.health() }
     suspend fun fetchWifi() = io { client.wifi() }
     suspend fun scanWifi() = io { client.wifiScan() }
-    suspend fun addWifi(ssid: String, key: String) = notify { client.wifiAdd(ssid, key) }
+    /** Null result = no answer: saving a network can move the device off ours. */
+    suspend fun addWifi(ssid: String, key: String) = notify(quiet = true) { client.wifiAdd(ssid, key) }
     suspend fun removeWifi(slot: Int) = notify { client.wifiRemove(slot) }
     /** Null result = no answer — the device most likely left our network. */
-    suspend fun switchWifi(slot: Int) = notify { client.wifiConnect(slot) }
+    suspend fun switchWifi(slot: Int) = notify(quiet = true) { client.wifiConnect(slot) }
     suspend fun fetchBt() = io { client.bt() }
-    suspend fun pair() = io { client.pair() }
+    suspend fun pair() {
+        // a silent failure looks exactly like "the Pi is not visible"
+        if (io { client.pair() }?.ok != true) postNotice(R.string.bt_pair_failed, Tone.Danger)
+        refreshStatus()
+    }
     suspend fun btConnect(mac: String) = notify { client.btConnect(mac) }
     suspend fun btDisconnect(mac: String) = notify { client.btDisconnect(mac) }
     suspend fun btForget(mac: String) = notify { client.btForget(mac) }
+    suspend fun btReconnect(enabled: Boolean, interval: Int) = notify { client.btReconnect(enabled, interval) }
+    suspend fun fetchSources() = io { client.sources() }
+    suspend fun toggleSource(id: String, enable: Boolean) = notify { client.sourceToggle(id, enable) }
     suspend fun fetchAudio() = io { client.audio() }
     suspend fun setAudio(output: String) = notify { client.audioSet(output) }
     suspend fun testAudio() = notify { client.audioTest() }
-    suspend fun setName(name: String) = notify { client.setName(name) }
+    suspend fun setName(name: String) = notify { client.setName(name) }.also { refreshStatus() }
     suspend fun fetchTailscale() = io { client.tailscale() }
     suspend fun setTailscale(up: Boolean) = notify { client.tailscaleSet(up) }
-    suspend fun updateStatus() = io { client.updateStatus() }
     suspend fun updateCheck() = io { client.updateCheck() }
-    suspend fun updateRun() = notify { client.updateRun() }
-    suspend fun reboot() = io { client.reboot() }
     suspend fun fetchViz() = io { client.viz() }
-    suspend fun vizToggle() = notify { client.vizToggle() }
+    suspend fun vizToggle() = notify { client.vizToggle() }.also {
+        delay(600)                                  // the service takes a beat
+        refreshStatus()                             // the tab follows the switch
+    }
     suspend fun vizEngine(engine: String, shader: String = "") = notify { client.vizEngine(engine, shader) }
     suspend fun vizPreset(name: String) = notify { client.vizPreset(name) }
     suspend fun vizScale(scale: String) = notify { client.vizScale(scale) }
-    suspend fun lmsRadio() = io { client.lmsRadio() }
-    suspend fun lmsRadioBrowse(verb: String, itemId: String) = io { client.lmsRadioBrowse(verb, itemId) }
-    suspend fun lmsRadioSearch(q: String) = io { client.lmsRadioSearch(q) }
-    suspend fun lmsFavorites(itemId: String = "") = io { client.lmsFavorites(itemId) }
-    suspend fun lmsRadioPlay(verb: String, itemId: String, add: Boolean = false) = io { client.lmsRadioPlay(verb, itemId, add) }
-    suspend fun lmsPlayUrl(url: String, title: String) = io { client.lmsPlayUrl(url, title) }
-    suspend fun lmsFavPlay(id: String, url: String, title: String) = io { client.lmsFavPlay(id, url, title) }
-    suspend fun lmsFavAdd(url: String, title: String, icon: String) = io { client.lmsFavAdd(url, title, icon) }
-    suspend fun lmsFavRemove(id: String) = io { client.lmsFavRemove(id) }
+    suspend fun vizNormalize(norm: VizNorm) = notify { client.vizNormalize(norm) }
+
+    suspend fun lmsRadio() = list { client.lmsRadio() }
+    suspend fun lmsRadioBrowse(verb: String, itemId: String) = list { client.lmsRadioBrowse(verb, itemId) }
+    suspend fun lmsRadioSearch(q: String) = list { client.lmsRadioSearch(q) }
+    suspend fun lmsFavorites(itemId: String = "") = list { client.lmsFavorites(itemId) }
+    suspend fun tidalBrowse(itemId: String, search: String = "") = list { client.tidalBrowse(itemId, search) }
+    suspend fun lmsFavAdd(url: String, title: String, icon: String) {
+        val ok = io { client.lmsFavAdd(url, title, icon) }?.ok == true
+        if (ok) postNotice(R.string.radio_fav_added, Tone.Good) else postNotice(R.string.load_failed, Tone.Danger)
+    }
+    suspend fun lmsFavRemove(id: String) {
+        val ok = io { client.lmsFavRemove(id) }?.ok == true
+        if (ok) postNotice(R.string.radio_fav_removed, Tone.Good) else postNotice(R.string.load_failed, Tone.Danger)
+    }
+
     suspend fun tidal() = io { client.tidal() }
     suspend fun tidalInstall() = io { client.tidalInstall() }
     suspend fun tidalAuthStart() = io { client.tidalAuthStart() }
     suspend fun tidalAuthStatus(code: String) = io { client.tidalAuthStatus(code) }
-    suspend fun tidalShow(show: Boolean) = io { client.tidalShow(show) }
-    suspend fun tidalForget(id: String) = io { client.tidalForget(id) }
+    suspend fun tidalShow(show: Boolean) = io { client.tidalShow(show) }.also { refreshStatus() }
+    suspend fun tidalForget(id: String) = io { client.tidalForget(id) }.also { refreshStatus() }
+
+    /** LMS artwork through the panel: LMS's own port is often out of reach. */
+    fun artUrl(path: String): String =
+        if (path.isBlank()) "" else "$baseUrl/api/lms/art?path=" + URLEncoder.encode(path, "UTF-8")
+
+    /** The cover of the current LMS track; [title] only makes the URL change with it. */
+    fun coverUrl(playerId: String, title: String): String = artUrl(
+        "/music/current/cover.jpg?player=" + URLEncoder.encode(playerId, "UTF-8") +
+            "&_t=" + URLEncoder.encode(title, "UTF-8"),
+    )
+
+    private suspend fun list(block: suspend () -> LmsList): LmsList? =
+        io(block)?.let { l -> l.copy(items = l.items.map { it.copy(icon = artUrl(it.icon)) }) }
 
     private suspend fun <T> io(block: suspend () -> T): T? =
         withContext(Dispatchers.IO) { runCatching { block() }.getOrNull() }
 
-    /** io() that also surfaces the reply's localized message as a Droplet. */
-    private suspend fun notify(block: suspend () -> OkMessage): OkMessage? {
+    /** io() that also shows the reply's localized message, or that there was none. */
+    private suspend fun notify(quiet: Boolean = false, block: suspend () -> OkMessage): OkMessage? {
         val r = io(block)
-        postNotice(r?.message)
+        if (r != null) postNotice(r.message, if (r.ok) Tone.Good else Tone.Danger)
+        else if (!quiet) postNotice(R.string.load_failed, Tone.Danger)
         return r
     }
 

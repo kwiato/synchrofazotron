@@ -44,17 +44,17 @@ jobs:
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Assemble debug APK
+      - name: Assemble the sideload APK (optimized, same id and key as debug)
         working-directory: android
         run: |
           export ANDROID_VERSION_CODE=$((2000 + GITHUB_RUN_NUMBER))
           export ANDROID_VERSION_NAME="0.1.${GITHUB_RUN_NUMBER}"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleSideload --no-daemon --stacktrace
 
       - name: Rename APK
         working-directory: android
-        run: cp app/build/outputs/apk/debug/app-debug.apk native-debug.apk
+        run: cp app/build/outputs/apk/sideload/app-sideload.apk native-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:
