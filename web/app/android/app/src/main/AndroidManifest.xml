@@ -25,6 +25,12 @@
 
         </activity>
 
+        <!-- Media controls + volume keys for the music playing on the device. -->
+        <service
+            android:name=".RemoteMediaService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -46,4 +52,9 @@
     <!-- Self-update of the sideloaded .dev build: hand a downloaded APK to the
          system installer (ApkInstallerPlugin). The Play build never uses it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- RemoteMediaService; the wake lock lets a volume key pressed on a locked
+         phone reach the device before the CPU goes back to sleep. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 </manifest>

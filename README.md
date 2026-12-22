@@ -71,7 +71,8 @@ uninstall first when signatures mismatch):
 
 - **[app-debug.apk](https://github.com/kwiato/synchrofazotron/releases/download/android-latest/app-debug.apk)**
   — the WebView app (Capacitor shell around the panel UI): everything the
-  panel can do, plus mDNS device discovery. Also distributed via Play
+  panel can do, plus mDNS device discovery, Android media controls
+  (notification, lock screen) and hardware volume keys. Also distributed via Play
   internal testing; the same UI works in any browser at `http://<pi>:8787`.
 - **[native-debug.apk](https://github.com/kwiato/synchrofazotron/releases/download/android-native-latest/native-debug.apk)**
   — the native Kotlin/Compose app (work in progress): now-playing +

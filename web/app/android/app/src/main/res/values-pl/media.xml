@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_channel">Sterowanie odtwarzaniem</string>
+    <string name="media_play">Odtwórz</string>
+    <string name="media_pause">Pauza</string>
+    <string name="media_next">Następny</string>
+    <string name="media_prev">Poprzedni</string>
+</resources>

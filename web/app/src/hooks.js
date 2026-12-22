@@ -69,6 +69,12 @@ export function useVolumes() {
     try { setVolumes((await apiGet('/api/volume')).volumes || {}); } catch { /* keep */ }
   }, []);
   useEffect(() => { reload(); }, [reload]);
+  // changed with the phone's volume keys (remotemedia.js)
+  useEffect(() => {
+    const on = (e) => setVolumes((cur) => ({ ...cur, [e.detail.source]: e.detail.value }));
+    window.addEventListener('sfz-volume', on);
+    return () => window.removeEventListener('sfz-volume', on);
+  }, []);
   const setVolume = useCallback((source, value) => {
     const v = Math.max(0, Math.min(100, Math.round(value)));
     setVolumes((cur) => ({ ...cur, [source]: v }));

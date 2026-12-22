@@ -8,6 +8,7 @@ import { ConfirmHost } from './components/ConfirmHost.jsx';
 import { Panel } from './views/Panel.jsx';
 import { Settings } from './views/Settings.jsx';
 import { useUpdate, updResume, dropHide } from './update.js';
+import { RemoteMediaBridge } from './remotemedia.js';
 
 // Persistent chrome (header + player bar) wraps a single animated view slot.
 // Navigation order drives the slide direction.
@@ -49,6 +50,7 @@ export function Shell() {
       <PlayerBar />
       <UpdateDroplet />
       <ConfirmHost />
+      <RemoteMediaBridge />
     </>
   );
 }

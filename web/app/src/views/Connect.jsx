@@ -3,6 +3,7 @@ import { RingMark } from '../components/ConsoleLogo.jsx';
 import { setApiBase, knownDevices, rememberDevice, forgetDevice,
          prevBase, clearPrevBase } from '../host.js';
 import { startDiscovery } from '../discovery.js';
+import { stopRemoteMedia } from '../remotemedia.js';
 
 // Device picker shown in the app before any device is chosen. It runs *before*
 // /api/i18n (there is no device yet to fetch strings from), so it carries its
@@ -53,6 +54,9 @@ export function Connect({ onConnect, onSkip }) {
   const forget = (url) => { forgetDevice(url); setKnown(knownDevices()); };
   // a discovered device already on the saved list would render twice
   const discovered = devices.filter((d) => !known.some((k) => k.url === d.url));
+
+  // no device chosen = nothing to control from the notification
+  useEffect(() => stopRemoteMedia(), []);
 
   useEffect(() => {
     let live = true;
