@@ -7,6 +7,7 @@ import { primary, srcSub } from '../util.js';
 import { usePending, pendingStart, pendingClear } from '../pending.js';
 import { goHome } from '../router.jsx';
 import { Eq } from './Eq.jsx';
+import { useToast } from './Toast.jsx';
 import { VolumeSlider } from './VolumeSlider.jsx';
 
 // Bottom player bar + the expandable sources sheet. Ported from common.js;
@@ -18,7 +19,8 @@ const fmtTime = (s) => {
 };
 
 export function PlayerBar() {
-  const { status, refresh } = useStatus();
+  const { status, refresh, applySources } = useStatus();
+  const toast = useToast();
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
 
@@ -74,13 +76,21 @@ export function PlayerBar() {
     setTimeout(refresh, 500);
   };
 
+  // The device answers with the state it reads back after the command, so the
+  // button shows what really happened. Until then it only shows "working".
   const ctrl = async (id, action) => {
     pendingStart();
     try {
-      await apiPost('/api/control', { source: id, action: action || 'toggle' });
-    } catch { pendingClear(); }
+      const r = await apiPost('/api/control', { source: id, action });
+      if (r.sources) applySources(r.sources);          // panels before 0.71: only ok
+      if (!r.ok || r.confirmed === false) { pendingClear(); toast(t('ctrl_fail'), 'danger'); }
+      else if (r.confirmed && (action === 'play' || action === 'pause')) pendingClear();
+    } catch { pendingClear(); toast(t('js_conn_error'), 'danger'); }
     setTimeout(refresh, 500);
   };
+  // says what is meant, going by what the screen shows: a "toggle" could do the
+  // opposite when somebody else was quicker
+  const toggle = (x) => ctrl(x.id, x.playing ? 'pause' : 'play');
   const ctrlPrimary = (action) => { if (!ctrlOff) ctrl(p.id, action); };
   const swipe = useSwipe({ onUp: () => setOpen(true), onDown: () => setOpen(false) });
 
@@ -106,7 +116,7 @@ export function PlayerBar() {
         </div>
         <button class={'tbtn' + (x.playing ? ' playing' : '')}
                 disabled={off} title={off ? t('js_ctrl_hint') : ''}
-                onClick={() => !off && ctrl(x.id)}>
+                onClick={() => !off && toggle(x)}>
           <i class={'ico ' + (x.playing ? 'ico-pause' : 'ico-play')} aria-hidden="true"></i>
         </button>
       </div>
@@ -167,7 +177,7 @@ export function PlayerBar() {
             <i class="ico ico-prev" aria-hidden="true"></i>
           </button>
           <button class="playbtn" disabled={ctrlOff} title={ctrlOff ? t('js_ctrl_hint') : ''}
-                  onClick={() => ctrlPrimary('toggle')}>
+                  onClick={() => { if (!ctrlOff) toggle(p); }}>
             {pending && <span class="pb-spin" aria-hidden="true"></span>}
             <i class={'ico ico-lg ' + (p && p.playing ? 'ico-pause' : 'ico-play')} aria-hidden="true"></i>
           </button>

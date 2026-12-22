@@ -546,7 +546,13 @@ step 6/10 "Pointing players at the audio output ($OUT_PCM)"
 SL=/etc/default/squeezelite
 if [[ -f $SL ]]; then
   SL_CHANGED=0
-  # -C 5: close the ALSA device 5 s after pause/stop. Without it a paused
+  # Installs from before 2026-12-23 have -C 5: every switch from LMS to
+  # Bluetooth or AirPlay then waits those 5 s for the output.
+  if grep -qE -- '-C ?5\b' "$SL"; then
+    sed -i -E 's/-C ?5\b/-C 1/' "$SL"
+    SL_CHANGED=1
+  fi
+  # -C 1: close the ALSA device 1 s after pause/stop. Without it a paused
   # squeezelite holds the DAC forever and blocks Bluetooth/AirPlay (a hardware
   # DAC has a single substream — unlike HDMI audio, sources cannot mix there).
   if grep -qE -- '-o pistream|^SL_SOUNDCARD="?pistream' "$SL"; then
@@ -560,7 +566,7 @@ if [[ -f $SL ]]; then
       else
         sed -i -E "s|^ARGS=(['\"])(.*)\1|ARGS=\1\2 -o $OUT_PCM\1|" "$SL"
       fi
-      grep -qE -- '-C ?[0-9]+' "$SL" || sed -i -E "s|-o |-C 5 -o |" "$SL"
+      grep -qE -- '-C ?[0-9]+' "$SL" || sed -i -E "s|-o |-C 1 -o |" "$SL"
       SL_CHANGED=1
     fi
   elif grep -qE '^#?SL_SOUNDCARD=' "$SL"; then
@@ -572,11 +578,11 @@ if [[ -f $SL ]]; then
     fi
     if ! { grep -E '^SB_EXTRA_ARGS=' "$SL" | grep -qE -- '-C ?[0-9]+'; }; then
       if grep -qE '^SB_EXTRA_ARGS="' "$SL"; then
-        sed -i -E 's|^SB_EXTRA_ARGS="|SB_EXTRA_ARGS="-C 5 |' "$SL"
+        sed -i -E 's|^SB_EXTRA_ARGS="|SB_EXTRA_ARGS="-C 1 |' "$SL"
       elif grep -qE '^#?SB_EXTRA_ARGS=' "$SL"; then
-        sed -i -E '0,/^#?SB_EXTRA_ARGS=/s|^#?SB_EXTRA_ARGS=.*|SB_EXTRA_ARGS="-C 5"|' "$SL"
+        sed -i -E '0,/^#?SB_EXTRA_ARGS=/s|^#?SB_EXTRA_ARGS=.*|SB_EXTRA_ARGS="-C 1"|' "$SL"
       else
-        echo 'SB_EXTRA_ARGS="-C 5"' >> "$SL"
+        echo 'SB_EXTRA_ARGS="-C 1"' >> "$SL"
       fi
       SL_CHANGED=1
     fi
@@ -584,7 +590,7 @@ if [[ -f $SL ]]; then
     # legacy DietPi config: raw squeezelite arguments
     if ! grep -qF -- "-o $OUT_PCM" "$SL" || ! grep -qE -- '-C ?[0-9]+' "$SL"; then
       sed -i -E "s|-o [^ '\"]+|-o $OUT_PCM|" "$SL"
-      grep -qE -- '-C ?[0-9]+' "$SL" || sed -i -E "s|-o |-C 5 -o |" "$SL"
+      grep -qE -- '-C ?[0-9]+' "$SL" || sed -i -E "s|-o |-C 1 -o |" "$SL"
       SL_CHANGED=1
     fi
   else
@@ -593,7 +599,7 @@ if [[ -f $SL ]]; then
   fi
   if [[ $SL_CHANGED == 1 ]]; then
     systemctl restart squeezelite 2>/dev/null || true
-    ok "squeezelite → $OUT_PCM (with -C 5)"
+    ok "squeezelite → $OUT_PCM (with -C 1)"
   fi
   # Retry on startup failure: squeezelite test-opens the output device on
   # start, and when another source (e.g. bluealsa-aplay) holds pistream at

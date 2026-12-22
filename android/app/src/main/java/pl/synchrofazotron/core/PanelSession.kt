@@ -21,6 +21,7 @@ import pl.synchrofazotron.core.net.OkMessage
 import pl.synchrofazotron.core.net.OkResp
 import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.net.PluginsState
+import pl.synchrofazotron.core.net.Source
 import pl.synchrofazotron.core.net.StatusResponse
 import pl.synchrofazotron.core.net.VizNorm
 import pl.synchrofazotron.core.net.flag
@@ -178,15 +179,32 @@ class PanelSession(
         pendingJob?.cancel()
     }
 
+    /**
+     * Sends a command and shows the state the device reads back after it. Nothing
+     * is assumed in between: until the answer the button only shows "working".
+     */
     fun control(source: String, action: String) {
         beginPending()
         scope.launch {
-            if (io { client.control(source, action) } == null) {
-                endPending()
-                postNotice(R.string.load_failed, Tone.Danger)
+            val r = io { client.control(source, action) }
+            val sources = r?.sources
+            if (sources != null) {
+                _status.update { s ->
+                    s?.copy(sources = sources, playingCount = sources.count { it.playing })
+                }
+            }
+            when {
+                r == null -> { endPending(); postNotice(R.string.load_failed, Tone.Danger) }
+                !r.ok || r.confirmed == false -> { endPending(); postNotice(R.string.control_failed, Tone.Danger) }
+                // the new track may take a moment more: next / prev keep waiting
+                r.confirmed == true && action in setOf("play", "pause") -> endPending()
             }
         }
     }
+
+    /** Says what is meant, going by what the screen showed: a "toggle" could do
+     *  the opposite when somebody else was quicker. */
+    fun toggle(source: Source) = control(source.id, if (source.playing) "pause" else "play")
 
     fun seek(seconds: Double) {
         _status.update { s ->

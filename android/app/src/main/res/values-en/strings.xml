@@ -208,6 +208,7 @@
     <string name="action_next">Next</string>
     <string name="volume_hud">Volume: %1$s</string>
     <string name="media_channel">Playback controls</string>
+    <string name="control_failed">The source did not do that.</string>
     <string name="play_failed">Could not play that.</string>
 
     <!-- Lists -->

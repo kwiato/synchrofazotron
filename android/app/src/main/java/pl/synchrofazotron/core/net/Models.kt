@@ -66,6 +66,17 @@ data class I18nInfo(
     @SerialName("lms_port") val lmsPort: Int = 9000,
 )
 
+/**
+ * Reply to POST /api/control: whether the source was seen doing it, and the
+ * state read back afterwards. Panels before 0.71 send only [ok].
+ */
+@Serializable
+data class ControlResult(
+    val ok: Boolean = false,
+    val confirmed: Boolean? = null,
+    val sources: List<Source>? = null,
+)
+
 @Serializable
 data class ControlRequest(val source: String, val action: String)
 

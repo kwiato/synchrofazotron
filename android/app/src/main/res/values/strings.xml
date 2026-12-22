@@ -211,6 +211,7 @@
     <string name="action_next">Następny</string>
     <string name="volume_hud">Głośność: %1$s</string>
     <string name="media_channel">Sterowanie odtwarzaniem</string>
+    <string name="control_failed">Źródło nie wykonało polecenia.</string>
     <string name="play_failed">Nie udało się tego odtworzyć.</string>
 
     <!-- Lists -->

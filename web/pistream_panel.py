@@ -36,7 +36,7 @@ PORT = int(os.environ.get("PISTREAM_PANEL_PORT", "8787"))
 BIND = os.environ.get("PISTREAM_PANEL_BIND", "0.0.0.0")
 REPO = os.environ.get("PISTREAM_REPO", "kwiato/synchrofazotron")
 BRANCH = os.environ.get("PISTREAM_BRANCH", "main")
-VERSION = "0.70.46"                 # About version; CI auto-bumps the patch part
+VERSION = "0.71.0"                 # About version; CI auto-bumps the patch part
                                    # (build-panel.yml) — bump minor/major by hand
 
 _HOSTNAME = socket.gethostname() or "Synchrofazotron"
@@ -50,6 +50,7 @@ except OSError:
     _saved_name = None
 DEVICE_NAME = _saved_name or os.environ.get("PISTREAM_NAME") or _HOSTNAME  # BT / AirPlay name
 LMS_PORT = 9000                    # Lyrion Music Server web UI port
+LMS_CLI_PORT = 9090                # its command line port (change events)
 SQUEEZELITE_PLAYER = _saved_name or os.environ.get("PISTREAM_LMS_PLAYER") or _HOSTNAME
 PAIR_WINDOW_SEC = 180             # how long the Pi stays visible while pairing
 SHOW_SPOTIFY = os.environ.get("PISTREAM_SPOTIFY", "0") == "1"  # raspotify not installed
@@ -113,6 +114,7 @@ STR = {
         "tab_radio": "Radio",
         "tab_tidal": "TIDAL",
         "tidal_search_ph": "Search TIDAL…",
+        "ctrl_fail": "The source did not do that.",
         "play_all": "Play all",
         "radio_browse": "Browse",
         "radio_search": "Search",
@@ -484,6 +486,7 @@ STR = {
         "tab_radio": "Radio",
         "tab_tidal": "TIDAL",
         "tidal_search_ph": "Szukaj w TIDAL…",
+        "ctrl_fail": "Źródło nie wykonało polecenia.",
         "play_all": "Odtwórz całość",
         "radio_browse": "Przeglądaj",
         "radio_search": "Szukaj",
@@ -1223,6 +1226,13 @@ def _pair_seconds_left():
 
 def _service_active(name):
     return _run(["systemctl", "is-active", name]) == "active"
+
+
+def _services_active(names):
+    """{name: active} with a single systemctl for all of them."""
+    states = _run(["systemctl", "is-active", *names]).splitlines()
+    states += [""] * (len(names) - len(states))
+    return {n: st == "active" for n, st in zip(names, states)}
 
 
 # ---------------------------------------------------------------------------
@@ -2565,7 +2575,33 @@ def _update_run():
 _lms_playerid = None
 
 
+def _lms_starts(cmd):
+    """Does this LMS command start playback? Covers the panel's own buttons,
+    the radio / TIDAL / favorites lists and whatever a plugin sends."""
+    c = [str(x) for x in cmd]
+    return (c[:1] == ["play"] or c[:2] in (["playlist", "play"], ["playlist", "index"])
+            or c[1:3] == ["playlist", "play"])
+
+
 def _lms_request(params):
+    """LMS JSON-RPC. A command that starts playback first gets the output freed
+    by the conductor; when LMS refuses it, what was playing comes back."""
+    if not _lms_starts(params[1]):
+        result = _lms_rpc(params)
+        if params[1][0] in ("time", "pause", "stop", "power"):
+            _conductor.poke("lms")
+        return result
+    paused = _conductor.claim("lms")
+    try:
+        result = _lms_rpc(params)
+    except Exception:
+        _conductor.restore(paused)
+        raise
+    _conductor.poke("lms")
+    return result
+
+
+def _lms_rpc(params):
     body = json.dumps({"id": 1, "method": "slim.request", "params": params}).encode()
     req = urllib.request.Request(
         f"http://127.0.0.1:{LMS_PORT}/jsonrpc.js", data=body,
@@ -3280,10 +3316,10 @@ def _dac_owners():
             for u in sorted(holding)]
 
 
-def _active_sources(connected):
-    """Returns the list of sources with their playback state."""
+def _build_sources(lms, connected, streams, units):
+    """The list of sources with their playback state, out of what was probed:
+    _lms_state(), _connected_devices(), _bt_streams(), _alsa_active_units()."""
     sources = []
-    lms = _lms_state()
     if lms is not None:
         state = {"play": T("state_playing"),
                  "pause": T("state_paused")}.get(lms["mode"], T("state_idle"))
@@ -3299,7 +3335,7 @@ def _active_sources(connected):
 
     conn = dict(connected)
     bt_playing, bt_detail = False, ""
-    for s in _bt_streams():
+    for s in streams:
         if s["running"]:
             bt_playing = True
             bt_detail = conn.get(s["mac"], s["mac"])
@@ -3308,7 +3344,6 @@ def _active_sources(connected):
                         "state": T("state_playing") if bt_playing else T("state_connected"),
                         "detail": bt_detail or ", ".join(conn.values())})
 
-    units = _alsa_active_units()
     unit_map = [("shairport-sync.service", "AirPlay", "airplay", True)]
     if SHOW_SPOTIFY:
         unit_map.append(("raspotify.service", "Spotify", "spotify", False))
@@ -3327,18 +3362,326 @@ def _active_sources(connected):
 
 
 # ---------------------------------------------------------------------------
-# Auto-pause arbiter ("new playback wins")
+# The conductor: one place that knows what plays and decides who may
 #
-# On a hardware DAC only one source can hold the output; without arbitration
-# a newly started source plays into the void while the old one keeps the
-# device. This loop watches for a source that just started playing and pauses
-# the ones that were playing before (LMS via jsonrpc, BT via AVRCP, AirPlay
-# via MPRIS; Spotify/librespot has no local control and cannot be paused).
+# The output takes one source at a time. Left alone, a newly started source
+# plays into the void, and the players make a clash expensive: squeezelite that
+# finds the device busy tries again only after 5 s, bluealsa-aplay never does.
+# So the order matters: pause the old one, wait until it lets go, start the new.
 #
-# Companion fix outside this file: squeezelite runs with `-C 5` (setup.sh),
-# so a *paused* LMS releases the DAC after 5 s instead of holding it forever.
+#   * It keeps the state in memory. /api/status is answered from there instead
+#     of starting a dozen processes per request (about a second on a Zero 2 W).
+#   * control() answers with the state read back after the command, so an app
+#     can show what really happened rather than guess.
+#   * claim() frees the output before a source is started from the panel;
+#     restore() brings the old source back when the new one did not start.
+#   * A source started elsewhere (a phone, an LMS app) is noticed by the loop:
+#     new playback wins and the previous one is paused (PISTREAM_AUTOPAUSE=0
+#     switches this part off). Spotify/librespot has no local control and cannot
+#     be paused.
+#
+# Noticing: LMS and D-Bus (Bluetooth, AirPlay) report changes as they happen.
+# These events only make it quicker. Nothing relies on them: without them the
+# sources are looked at every 2 s, with them every 10 s.
 # ---------------------------------------------------------------------------
 _PAUSABLE = ("lms", "bt", "airplay")
+_OUTPUT_UNIT = {"lms": "squeezelite.service", "bt": "bluealsa-aplay.service",
+                "airplay": "shairport-sync.service"}
+
+
+def _output_holders():
+    """Units holding the output. The audio-out bridge keeps the real card open
+    for good, it is not a competing source."""
+    return _alsa_playback_units(running_only=False) - {AOUT_SERVICE + ".service"}
+
+
+class Conductor:
+    TICK = 0.5              # how often the (cheap) ALSA state in /proc is read
+    POLL = 2.0              # looking at the sources when no events come
+    POLL_WITH_EVENTS = 10.0
+    SLOW = 10.0             # Wi-Fi name, adapter and service states
+    WATCHED = 15.0          # somebody asked for the status this recently
+    CLAIM_HOLDS = 10.0      # a source started from the panel wins this long
+
+    def __init__(self):
+        self._wake = threading.Event()
+        self._dirty = {"lms", "bt", "slow"}
+        self._dirty_lock = threading.Lock()
+        self._probing = threading.Lock()      # one probe round at a time
+        self._switching = threading.RLock()   # one change of source at a time
+        self._running = False
+        self._seen = 0.0                      # last /api/status
+        self._at = {"lms": 0.0, "bt": 0.0, "slow": 0.0}
+        self._lms = None
+        self._lms_at = 0.0
+        self._connected = []
+        self._streams = []
+        self._units = set()
+        self._slow = {"bt_show": "", "ssid": "", "services": {}}
+        self._bt_paused = 0.0                 # when we paused it, stream still open
+        self._prev = None                     # {id: playing} of the last round
+        self._winner = ("", 0.0)
+        self._events = {"lms": False, "bt": False}
+        self._bt_fixing = threading.Lock()
+
+    def start(self):
+        self._running = True
+        for target in (self._loop, self._lms_events, self._dbus_events):
+            threading.Thread(target=target, daemon=True).start()
+
+    def poke(self, *what):
+        """Something changed: look at it now instead of at the next poll."""
+        with self._dirty_lock:
+            self._dirty.update(what)
+        self._wake.set()
+
+    # --- state ---------------------------------------------------------------
+
+    def _probe(self, what):
+        with self._probing:
+            now = time.monotonic()
+            if "lms" in what:
+                self._lms, self._lms_at = _lms_state(), time.monotonic()
+                self._at["lms"] = now
+            if "bt" in what:
+                self._connected = _connected_devices()
+                streams = _bt_streams()
+                running = any(s["running"] for s in streams)
+                # A phone keeps the stream open for a while after a pause; until
+                # it closes (or plays again) the pause is what counts. Its player
+                # needs a moment to say "paused", hence the 3 s.
+                if self._bt_paused and (not running or (
+                        now - self._bt_paused > 3 and _bt_avrcp_status() == "playing")):
+                    self._bt_paused = 0.0
+                if self._bt_paused:
+                    streams = [dict(s, running=False) for s in streams]
+                self._streams = streams
+                self._at["bt"] = now
+            if "slow" in what:
+                self._slow = {"bt_show": _bt_show(), "ssid": _wifi_ssid(),
+                              "services": _services_active(_STATUS_SERVICES)}
+                self._at["slow"] = now
+            self._units = _alsa_active_units()
+
+    def sources(self):
+        lms = self._lms
+        if lms and lms["mode"] == "play":
+            # the position runs on between two looks at LMS
+            pos = lms["position"] + time.monotonic() - self._lms_at
+            lms = dict(lms, position=min(pos, lms["duration"]) if lms["duration"] else pos)
+        return _build_sources(lms, self._connected, self._streams, self._units)
+
+    def _playing(self):
+        return {s["id"]: s["playing"] for s in self.sources() if s.get("id")}
+
+    def idle_bt(self):
+        """Known for sure that no phone is connected."""
+        return self._running and self._at["bt"] > 0 and not self._connected
+
+    def snapshot(self):
+        """Everything /api/status needs: (slow facts, connected, sources)."""
+        self._seen = time.monotonic()
+        if not self._running:                 # sandbox: no loop keeps it fresh
+            self._probe({"lms", "bt", "slow"})
+        elif not self._at["slow"]:            # right after the start
+            self._probe({"lms", "bt", "slow"})
+        elif self._seen - self._at["slow"] > 2 * self.SLOW:
+            self.poke("slow")                 # nobody was looking; next poll has it
+        return self._slow, self._connected, self.sources()
+
+    # --- commands --------------------------------------------------------------
+
+    def control(self, source, action):
+        """Runs the command and reads the state back.
+        -> {"ok": sent, "confirmed": the source really did it, "sources": now}"""
+        with self._switching:
+            if action == "toggle":
+                if source == "lms":
+                    playing = (_lms_state() or {}).get("mode") == "play"
+                else:
+                    playing = bool(self._playing().get(source))
+                action = "pause" if playing else "play"
+            # LMS is claimed inside _lms_request, together with every other way
+            # of starting it
+            paused = self.claim(source) if action == "play" and source != "lms" else []
+            ok = _control(source, action)
+            confirmed = ok and self._confirm(source, action)
+            if paused and not confirmed:
+                self.restore(paused)
+            if action == "play" and source == "bt" and confirmed:
+                self._fix_bt_output()
+        self.poke("lms", "bt")
+        return {"ok": ok, "confirmed": confirmed, "sources": self.sources()}
+
+    def _confirm(self, source, action, wait=1.5):
+        """Waits (briefly) until the source is seen doing what it was told."""
+        part = "lms" if source == "lms" else "bt"
+        want = {"play": True, "pause": False}.get(action)
+        end = time.monotonic() + wait
+        while True:
+            if source == "bt" and want is not None:
+                status = _bt_avrcp_status()
+                if status:
+                    done = (status == "playing") == want
+                    if done:
+                        self._bt_paused = 0.0 if want else time.monotonic()
+                    self._probe({"bt"})
+                    if done:
+                        return True
+            else:
+                self._probe({part})
+                if want is None or bool(self._playing().get(source)) == want:
+                    return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.15)
+
+    def claim(self, source):
+        """Frees the output for `source`: pauses whoever plays and waits until
+        the device is let go. Returns the ids paused, for restore()."""
+        if not self._running:
+            return []
+        with self._switching:
+            self._winner = (source, time.monotonic())
+            losers = [i for i, p in self._playing().items()
+                      if p and i != source and i in _PAUSABLE]
+            losers = [i for i in losers if self._pause(i)]
+            if losers:
+                own = _OUTPUT_UNIT.get(source)
+                end = time.monotonic() + 2.5
+                while _output_holders() - {own} and time.monotonic() < end:
+                    time.sleep(0.1)
+            return losers
+
+    def restore(self, ids):
+        """The new source did not start: the old one plays on."""
+        for i in ids[:1]:
+            print(f"[conductor] new source did not start, back to {i}", flush=True)
+            _control(i, "play")
+        if ids:
+            self.poke("lms", "bt")
+
+    def _pause(self, source):
+        if not _control(source, "pause"):
+            return False
+        if source == "bt":
+            self._bt_paused = time.monotonic()
+        self._probe({"lms" if source == "lms" else "bt"})
+        return True
+
+    # --- the loop ----------------------------------------------------------------
+
+    def _loop(self):
+        while True:
+            try:
+                self._round()
+            except Exception as e:  # noqa: BLE001 — must outlive any surprise
+                print(f"[conductor] {type(e).__name__}: {e}", flush=True)
+                time.sleep(1)
+            if self._wake.wait(self.TICK):
+                time.sleep(0.05)              # events come in bursts
+                self._wake.clear()
+
+    def _round(self):
+        now = time.monotonic()
+        with self._dirty_lock:
+            what, self._dirty = self._dirty, set()
+        for part in ("lms", "bt"):
+            quick = not self._events[part] or (part == "bt" and self._bt_paused)
+            every = self.POLL if quick else self.POLL_WITH_EVENTS
+            if now - self._at[part] >= every:
+                what.add(part)
+        if now - self._seen < self.WATCHED and now - self._at["slow"] >= self.SLOW:
+            what.add("slow")
+        if _alsa_active_units() != self._units:
+            what.update(("lms", "bt"))        # somebody started or stopped
+        if not what:
+            return
+        self._probe(what)
+        if AUTOPAUSE:
+            self._arbitrate()
+
+    def _arbitrate(self):
+        """New playback wins: pauses what was playing before it."""
+        # A change made from the panel is under way: it knows the order better.
+        if not self._switching.acquire(blocking=False):
+            self._prev = None
+            return
+        try:
+            cur = self._playing()
+            prev, self._prev = self._prev, cur
+            playing = {i for i, p in cur.items() if p}
+            if len(playing) < 2:
+                return
+            started = set() if prev is None else {i for i in playing if not prev.get(i)}
+            winner, since = self._winner
+            if winner in playing and time.monotonic() - since < self.CLAIM_HOLDS:
+                losers = playing - {winner}
+            elif started:
+                losers = playing - started
+            else:
+                return
+            for i in losers:
+                if i in _PAUSABLE:
+                    self._pause(i)
+            if "bt" in playing - losers:
+                self._fix_bt_output()
+            self._prev = self._playing()
+        finally:
+            self._switching.release()
+
+    def _fix_bt_output(self):
+        """In the background: it may have to wait for the device."""
+        def run():
+            if self._bt_fixing.acquire(blocking=False):
+                try:
+                    _bt_ensure_output()
+                finally:
+                    self._bt_fixing.release()
+        threading.Thread(target=run, daemon=True).start()
+
+    # --- events (only make things quicker) ------------------------------------------
+
+    def _lms_events(self):
+        """LMS's command line port reports every play, pause and new song."""
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", LMS_CLI_PORT), timeout=5) as c:
+                    c.sendall(b"subscribe play,pause,stop,playlist,power\n")
+                    c.settimeout(None)
+                    with c.makefile("rb") as f:
+                        if not f.readline():  # LMS repeats the request when it
+                            raise OSError     # lets us in, or just hangs up
+                        self._events["lms"] = True
+                        self.poke("lms")
+                        while f.readline():
+                            self.poke("lms")
+            except OSError:
+                pass
+            self._events["lms"] = False
+            time.sleep(15)
+
+    def _dbus_events(self):
+        """Signals of BlueZ, BlueALSA and Shairport Sync."""
+        signal = "--match=type='signal',sender='%s'"
+        cmd = ["busctl", "--system", "monitor"] + [signal % n for n in (
+            "org.bluez", "org.bluealsa", "org.mpris.MediaPlayer2.ShairportSync")]
+        while True:
+            try:
+                with subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL) as mon:
+                    for line in mon.stdout:
+                        if b"Type=signal" in line:
+                            # trusted only once one has really arrived
+                            self._events["bt"] = True
+                            self.poke("bt")
+            except OSError:
+                pass
+            self._events["bt"] = False
+            time.sleep(15)
+
+
+_conductor = Conductor()
 
 
 def _bt_ensure_output():
@@ -3346,42 +3689,27 @@ def _bt_ensure_output():
 
     bluealsa-aplay opens the ALSA device once per stream and does NOT retry if
     that fails (device busy). So: wait until the other sources release the
-    device (squeezelite closes it a few seconds after pause), then — if
+    device (squeezelite closes it a moment after pause), then — if
     bluealsa-aplay still holds no playback stream — restart it, which makes it
     reattach to the still-running BT transport.
     """
-    for _ in range(10):
-        # the audio-out bridge holds the real card permanently — it is not a
-        # competing source; counting it made this wait its full 10 s each time
-        others = _alsa_playback_units(running_only=False) - {
-            "bluealsa-aplay.service", AOUT_SERVICE + ".service"}
-        if not others:
-            break
-        time.sleep(1)
+    own = {_OUTPUT_UNIT["bt"]}
+    end = time.monotonic() + 10
+    while _output_holders() - own and time.monotonic() < end:
+        time.sleep(0.2)
     time.sleep(0.5)
-    if "bluealsa-aplay.service" not in _alsa_playback_units(running_only=False):
+    if not own & _output_holders():
         _run(["systemctl", "restart", "bluealsa-aplay"])
 
 
-def _autopause_loop():
-    prev = None
-    while True:
-        try:
-            sources = _active_sources(_connected_devices())
-            cur = {s["id"]: s["playing"] for s in sources if s.get("id")}
-            if prev is not None:
-                new = {i for i, p in cur.items() if p and not prev.get(i)}
-                old = {i for i, p in cur.items() if p and prev.get(i)} - new
-                if new:
-                    for i in old:
-                        if i in _PAUSABLE:
-                            _control(i, "pause")
-                    if "bt" in new:
-                        _bt_ensure_output()
-            prev = cur
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(2)
+def _bt_avrcp_status():
+    """What the phone's player says: 'playing', 'paused', … or ''."""
+    p = _bt_player_path()
+    if not p:
+        return ""
+    out = _run(["busctl", "get-property", "org.bluez", p, "org.bluez.MediaPlayer1", "Status"])
+    m = re.search(r'"(\w+)"', out)
+    return m.group(1) if m else ""
 
 
 # ---------------------------------------------------------------------------
@@ -3529,6 +3857,8 @@ def _volume_payload():
     """Current volume (0-100) per available source; absent = not controllable now."""
     out = {}
     for sid, fn in _VOL_GET.items():
+        if sid == "bt" and _conductor.idle_bt():
+            continue
         try:
             v = fn()
         except Exception:  # noqa: BLE001
@@ -3561,18 +3891,22 @@ def _volume_set(source, value=None, delta=None):
     return ok, (value if ok else None)
 
 
+_STATUS_SERVICES = (
+    ("bluetooth", "bt-agent", "bluealsa", "bluealsa-aplay", "squeezelite",
+     "shairport-sync", "lyrionmusicserver")
+    + (("raspotify",) if SHOW_SPOTIFY else ()))
+
+
 def status_payload():
-    show = _bt_show()
-    connected = _connected_devices()
-    sources = _active_sources(connected)
+    slow, connected, sources = _conductor.snapshot()
     return {
         "device_name": DEVICE_NAME,
         "lang": _lang,
         "autopause": AUTOPAUSE,
-        "bt_powered": "Powered: yes" in show,
-        "bt_discoverable": "Discoverable: yes" in show,
+        "bt_powered": "Powered: yes" in slow["bt_show"],
+        "bt_discoverable": "Discoverable: yes" in slow["bt_show"],
         "pair_seconds_left": _pair_seconds_left(),
-        "wifi_ssid": _wifi_ssid(),
+        "wifi_ssid": slow["ssid"],
         "connected": [{"mac": m, "name": n} for m, n in connected],
         "lms_playerid": _lms_playerid or "",
         "sources": sources,
@@ -3582,13 +3916,7 @@ def status_payload():
         # not hidden via the switch), visualizer only while installed + enabled
         "tidal_tab": bool(_tidal_show() and _tidal_accounts()),
         "viz_tab": os.path.isfile(VIZ_CONF) and _viz_enabled(),
-        "services": {
-            s: _service_active(s) for s in (
-                ("bluetooth", "bt-agent", "bluealsa", "bluealsa-aplay", "squeezelite",
-                 "shairport-sync", "lyrionmusicserver")
-                + (("raspotify",) if SHOW_SPOTIFY else ())
-            )
-        },
+        "services": slow["services"],
     }
 
 
@@ -4133,6 +4461,12 @@ class Handler(BaseHTTPRequestHandler):
         return {"items": [], "error": "unknown"}
 
     def do_POST(self):
+        self._post()
+        # what these change shows in the status: do not wait for the next look
+        if self.path.startswith(("/api/pair", "/api/bt/", "/api/wifi/", "/api/source/")):
+            _conductor.poke("slow", "bt")
+
+    def _post(self):
         if not self._origin_ok():
             self._send(403, json.dumps({"ok": False, "error": "origin"}),
                        "application/json")
@@ -4190,8 +4524,9 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json")
         elif self.path == "/api/control":
             body = self._json_body()
-            ok = _control(str(body.get("source", "")), str(body.get("action", "toggle")))
-            self._send(200, json.dumps({"ok": ok}), "application/json")
+            result = _conductor.control(str(body.get("source", "")),
+                                        str(body.get("action", "toggle")))
+            self._send(200, json.dumps(result), "application/json")
         elif self.path == "/api/volume":
             body = self._json_body()
             v, d = body.get("value"), body.get("delta")
@@ -4341,8 +4676,7 @@ def main():
         threading.Thread(target=_auto_trust_loop, daemon=True).start()
         if BT_AUTOCONNECT:
             threading.Thread(target=_bt_autoconnect_loop, daemon=True).start()
-        if AUTOPAUSE:
-            threading.Thread(target=_autopause_loop, daemon=True).start()
+        _conductor.start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)
     # 0.0.0.0 means "every interface" — print an address a browser can open
     host = "127.0.0.1" if BIND in ("0.0.0.0", "::") else BIND

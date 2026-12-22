@@ -11,7 +11,7 @@ import { apiGet } from './api.js';
 // countdown ticks locally between polls and runs out on its own — it used to
 // freeze at the last value ("160s" forever) when the Pi dropped off Wi-Fi.
 
-const StatusContext = createContext({ status: null, offline: false, refresh: () => {} });
+const StatusContext = createContext({ status: null, offline: false, refresh: () => {}, applySources: () => {} });
 
 const OFFLINE_AFTER = 3;    // failed polls in a row
 
@@ -44,6 +44,12 @@ export function StatusProvider({ children }) {
     return () => clearInterval(id);
   }, [refresh]);
 
+  // the state a command answers with (POST /api/control): shown at once,
+  // without waiting for the next poll
+  const applySources = useCallback((sources) => {
+    setStatus((s) => s && { ...s, sources, playing_count: sources.filter((x) => x.playing).length });
+  }, []);
+
   // local 1 s tick of the pairing countdown
   useEffect(() => {
     const id = setInterval(() => {
@@ -57,7 +63,7 @@ export function StatusProvider({ children }) {
   }, []);
 
   return (
-    <StatusContext.Provider value={{ status, offline, refresh }}>
+    <StatusContext.Provider value={{ status, offline, refresh, applySources }}>
       {children}
     </StatusContext.Provider>
   );

@@ -61,12 +61,12 @@ class PanelClient(private val baseUrl: String) {
     suspend fun volume(): VolumeState = http.get("$baseUrl/api/volume").body()
 
     /** POST /api/control — play/pause/next/prev a source. */
-    suspend fun control(source: String, action: String) {
+    suspend fun control(source: String, action: String): ControlResult =
         http.post("$baseUrl/api/control") {
             contentType(ContentType.Application.Json)
             setBody(ControlRequest(source, action))
-        }
-    }
+            slow(10_000)                    // switching sources waits for the output
+        }.body()
 
     /** POST /api/volume — absolute value or signed delta on a source. */
     suspend fun setVolume(source: String, value: Int? = null, delta: Int? = null): VolumeResult =

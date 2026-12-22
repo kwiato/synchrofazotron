@@ -187,7 +187,7 @@ fun PlayerBar(session: PanelSession, onHome: () -> Unit, modifier: Modifier = Mo
                 Box(contentAlignment = Alignment.Center) {
                     FilledIconButton(
                         enabled = !ctrlOff,
-                        onClick = { p?.let { session.control(it.id, "toggle") } },
+                        onClick = { p?.let(session::toggle) },
                         modifier = Modifier.size(52.dp),
                         colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.inverseOnSurface,
@@ -338,11 +338,11 @@ private fun SourcesSheet(status: StatusResponse?, session: PanelSession) {
         } else {
             // Non-followed sources sit as plain rows; the followed one is boxed below.
             sources.filter { it.id != p?.id }.forEach { s ->
-                SheetRow(s) { if (s.controllable && s.id.isNotBlank()) session.control(s.id, "toggle") }
+                SheetRow(s) { if (s.controllable && s.id.isNotBlank()) session.toggle(s) }
             }
             if (p != null) {
                 DacOwnerBox(state = p.state) {
-                    SheetRow(p, emphasized = true) { if (p.controllable && p.id.isNotBlank()) session.control(p.id, "toggle") }
+                    SheetRow(p, emphasized = true) { if (p.controllable && p.id.isNotBlank()) session.toggle(p) }
                     if (volumes.containsKey(p.id)) {
                         VolumeRow(sourceId = p.id, value = volumes[p.id] ?: 0, session = session)
                     }
