@@ -33,6 +33,7 @@ import pl.synchrofazotron.core.net.LmsList
 import pl.synchrofazotron.core.net.PluginInfo
 import pl.synchrofazotron.core.net.TuneIn
 import pl.synchrofazotron.core.net.flag
+import pl.synchrofazotron.core.net.stationKey
 import pl.synchrofazotron.core.net.str
 import pl.synchrofazotron.core.play.PhonePlayer
 import pl.synchrofazotron.core.prefs.DeviceStore
@@ -73,6 +74,13 @@ abstract class Libraries {
     abstract val favoriteActions: RowActions
     abstract val jellyfin: Library
 
+    /** What is in the favorites ([stationKey]s), for the hearts in the lists. */
+    protected var hearts by mutableStateOf(emptySet<String>())
+    protected fun hearted(item: LmsItem) = item.fav?.let { stationKey(it.url) in hearts } == true
+
+    /** Keeps the hearts right while a list with them is on screen. */
+    abstract suspend fun watchHearts()
+
     /** Signed in or out: what was read belongs to somebody else. */
     open fun forgetJellyfin() {
         jellyfin.browse.clear()
@@ -112,26 +120,34 @@ class PhoneLibraries(
 
     override val radioActions = RowActions(
         onPlay = { phone.playStation(it.url, it.title, it.icon) },
-        onStar = { item ->
+        hearted = ::hearted,
+        onHeart = { item ->
             item.fav?.let { f ->
+                val remove = hearted(item)
                 scope.launch {
-                    store.addFavorite(PhoneFavorite(f.url, f.title, f.icon))
+                    if (remove) store.removeFavorite(f.url) else store.addFavorite(PhoneFavorite(f.url, f.title, f.icon))
                     favorites.browse.clear()
-                    phone.show(Notice(res = R.string.radio_fav_added, tone = Tone.Good))
+                    said(remove)
                 }
             }
         },
     )
     override val favoriteActions = RowActions(
         onPlay = { phone.playStation(it.url, it.title, it.icon) },
-        onRemove = {
+        hearted = { true },
+        onHeart = {
             scope.launch {
                 store.removeFavorite(it.url)
                 favorites.browse.refresh()
-                phone.show(Notice(res = R.string.radio_fav_removed, tone = Tone.Good))
+                said(removed = true)
             }
         },
     )
+
+    private fun said(removed: Boolean) =
+        phone.show(Notice(res = if (removed) R.string.radio_fav_removed else R.string.radio_fav_added, tone = Tone.Good))
+
+    override suspend fun watchHearts() = store.favorites.collect { l -> hearts = l.map { stationKey(it.url) }.toSet() }
 
     override val jellyfin = ownJellyfin(jellyfinClient, scope)
 }
@@ -188,23 +204,46 @@ class DeviceLibraries(
 
     override val radioActions = RowActions(
         onPlay = { if (it.url.isNotEmpty()) session.playUrl(it.url, it.title) else session.playRadio(it.verb, it.itemId) },
-        onStar = ::star,
+        hearted = ::hearted,
+        onHeart = ::heart,
     )
     override val favoriteActions = RowActions(
         onPlay = { session.playFavorite(it.id, it.url, it.title) },
-        onRemove = { scope.launch { session.lmsFavRemove(it.id); favorites.browse.refresh() } },
+        hearted = { true },
+        onHeart = { scope.launch { remove(it.url, it.id); favorites.browse.refresh() } },
     )
 
-    private fun star(item: LmsItem) {
+    override suspend fun watchHearts() {
+        val before = hearts
+        val l = session.lmsFavorites()?.takeIf { it.error.isEmpty() } ?: return
+        // tapped while the list was on its way: the tap knows better
+        if (hearts === before) hearts = l.items.filter { it.url.isNotEmpty() }.map { stationKey(it.url) }.toSet()
+    }
+
+    /** The heart changes under the finger; it goes back if the device refused. */
+    private fun heart(item: LmsItem) {
         val f = item.fav ?: return
+        val key = stationKey(f.url)
+        val remove = key in hearts
+        hearts = if (remove) hearts - key else hearts + key
         scope.launch {
-            session.lmsFavAdd(f.url, f.title, f.icon)
-            // a station is also this person's, to have it away from home
-            if (f.url.startsWith("http")) {
-                store.addFavorite(PhoneFavorite(f.url, f.title, f.icon.takeIf { it.startsWith("http") }.orEmpty()))
-            }
+            if (remove) {
+                if (!remove(f.url)) hearts = hearts + key
+            } else if (session.lmsFavAdd(f.url, f.title, f.icon)) {
+                // a station is also this person's, to have it away from home
+                if (f.url.startsWith("http")) {
+                    store.addFavorite(PhoneFavorite(f.url, f.title, f.icon.takeIf { it.startsWith("http") }.orEmpty()))
+                }
+            } else hearts = hearts - key
             favorites.browse.clear()        // read again on the next visit
         }
+    }
+
+    /** Out of the device's list and out of this person's, as it went in. */
+    private suspend fun remove(url: String, id: String = ""): Boolean {
+        val ok = session.lmsFavRemove(url, id)
+        if (ok) { store.removeFavorite(url); hearts = hearts - stationKey(url) }
+        return ok
     }
 
     // --- TIDAL: one tree inside LMS. Its search is a node of the root menu,
@@ -226,7 +265,8 @@ class DeviceLibraries(
     val tidalActions = RowActions(
         onPlay = { session.playTidal(it.itemId) },
         onPlayAll = { session.playTidal(it.itemId) },
-        onStar = ::star,
+        hearted = ::hearted,
+        onHeart = ::heart,
     )
 
     private suspend fun tidalLevel(itemId: String): LmsList? {
@@ -271,6 +311,7 @@ class DeviceLibraries(
 
 @Composable
 fun RadioTab(lib: Libraries, active: Boolean) {
+    LaunchedEffect(lib, active) { if (active) lib.watchHearts() }
     Column(Modifier.fillMaxSize()) {
         SegTabs(
             items = listOf(
@@ -299,10 +340,13 @@ fun RadioTab(lib: Libraries, active: Boolean) {
 }
 
 @Composable
-fun TidalTab(lib: DeviceLibraries, active: Boolean) = LibraryPane(
-    lib.tidal, active, stringResource(R.string.tidal_head), lib.tidalActions,
-    searchHint = stringResource(R.string.tidal_search_hint),
-)
+fun TidalTab(lib: DeviceLibraries, active: Boolean) {
+    LaunchedEffect(lib, active) { if (active) lib.watchHearts() }
+    LibraryPane(
+        lib.tidal, active, stringResource(R.string.tidal_head), lib.tidalActions,
+        searchHint = stringResource(R.string.tidal_search_hint),
+    )
+}
 
 /**
  * Jellyfin on a device. One's own library comes first: the phone reads it and

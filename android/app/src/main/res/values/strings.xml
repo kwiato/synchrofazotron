@@ -221,7 +221,7 @@
     <string name="library_loading">Ładuję…</string>
     <string name="library_more">Więcej (%1$d z %2$d)</string>
     <string name="radio_search_start">Wpisz nazwę stacji albo gatunek.</string>
-    <string name="radio_fav_empty">Brak ulubionych. Stuknij gwiazdkę przy stacji, żeby ją dodać.</string>
+    <string name="radio_fav_empty">Brak ulubionych. Stuknij serduszko przy stacji, żeby ją dodać.</string>
     <string name="radio_fav_added">Dodano do ulubionych.</string>
     <string name="radio_fav_removed">Usunięto z ulubionych.</string>
     <string name="radio_unreachable">Strumień tej stacji nie odpowiada, jej adres może być nieaktualny.</string>
@@ -312,7 +312,6 @@
     <string name="place_offline">Nie odpowiada</string>
     <string name="place_add">Dodaj urządzenie</string>
     <string name="place_selected">Wybrane</string>
-    <string name="place_comes">Muzyka przejdzie tu z „%1$s”.</string>
     <string name="place_stays">To, co gra na „%1$s”, zostanie tam.</string>
     <string name="flow_play">Zagraj ten utwór</string>
     <string name="flow_next">Następna okładka</string>

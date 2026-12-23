@@ -186,12 +186,12 @@ fun App(saved: DeviceStore.Saved) {
         choosing = false
         connecting = false
     }
-    // What this phone started on the device comes along; somebody else's music
-    // only when asked for ([take]).
+    // The device plays on, whoever started the music there: somebody may be
+    // listening. It comes along only when asked for ([take]).
     fun playHere(take: Boolean = false) {
         RemoteMediaService.stop(context)
         val from = baseUrl
-        if (!onPhone && from != null) PhonePlayer.get(context).takeOver(addressOf(from), onlyOwn = !take)
+        if (take && !onPhone && from != null) PhonePlayer.get(context).takeOver(addressOf(from))
         scope.launch { store.playOnPhone() }
         choosing = false
         connecting = false

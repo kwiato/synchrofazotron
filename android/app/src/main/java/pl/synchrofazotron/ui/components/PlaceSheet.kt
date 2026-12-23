@@ -45,13 +45,13 @@ import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.play.PhonePlayer
 import pl.synchrofazotron.core.play.Tidal
 import pl.synchrofazotron.core.prefs.KnownDevice
-import pl.synchrofazotron.core.prefs.phoneId
 import pl.synchrofazotron.ui.theme.Spacing
 
 /**
  * "Where should it play?", like the Cast button: this phone or a device at home.
- * [current] = the key of the device chosen now, null = this phone. [onPhone] with
- * true = and take the music from that device, whoever started it.
+ * [current] = the key of the device chosen now, null = this phone. Picking the
+ * phone leaves the device playing: who started the music does not tell who is
+ * listening. Taking it along is a row of its own, [onPhone] with true.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,7 +70,7 @@ fun PlaceSheet(
     val found = remember { mutableStateMapOf<String, Found?>() }
     val here = devices.firstOrNull { it.url == current }
     val context = LocalContext.current
-    // what the device plays: does it come along to the phone?
+    // what the device plays: could the phone go on with it?
     var music by remember { mutableStateOf(Music.None) }
     var tidal by remember { mutableStateOf("") }
     LaunchedEffect(here?.address) {
@@ -86,7 +86,6 @@ fun PlaceSheet(
         music = when {
             playing == null -> Music.None
             q == null || !q.playing || !phone.canTake(q) -> Music.Stays
-            q.owner == phoneId(context) -> Music.Moves
             else -> Music.CanMove
         }
         tidal = playing?.tidal.orEmpty().takeIf { Tidal.installed(context) }.orEmpty()
@@ -117,11 +116,8 @@ fun PlaceSheet(
             }
             PlaceRow(
                 Icons.Filled.PhoneAndroid, stringResource(R.string.place_phone),
-                when (music) {
-                    Music.Moves -> stringResource(R.string.place_comes, here?.name.orEmpty())
-                    Music.Stays, Music.CanMove -> stringResource(R.string.place_stays, here?.name.orEmpty())
-                    Music.None -> stringResource(R.string.place_phone_note)
-                },
+                if (music == Music.None) stringResource(R.string.place_phone_note)
+                else stringResource(R.string.place_stays, here?.name.orEmpty()),
                 selected = current == null, onClick = { onPhone(false) },
             )
             if (tidal.isNotEmpty() && here != null) {
@@ -160,7 +156,7 @@ fun PlaceSheet(
 }
 
 /** The music on the device when this phone is picked instead of it. */
-private enum class Music { None, Stays, CanMove, Moves }
+private enum class Music { None, Stays, CanMove }
 
 @Composable
 private fun PlaceRow(

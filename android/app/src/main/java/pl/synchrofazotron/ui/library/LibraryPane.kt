@@ -24,12 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,8 +62,9 @@ import pl.synchrofazotron.ui.theme.Spacing
 class RowActions(
     val onPlay: (LmsItem) -> Unit,
     val onPlayAll: ((LmsItem) -> Unit)? = null,
-    val onStar: ((LmsItem) -> Unit)? = null,
-    val onRemove: ((LmsItem) -> Unit)? = null,
+    /** The heart: into the favorites, or out of them when it is [hearted]. */
+    val onHeart: ((LmsItem) -> Unit)? = null,
+    val hearted: (LmsItem) -> Boolean = { false },
 )
 
 /**
@@ -226,11 +227,10 @@ private fun ItemRow(item: LmsItem, title: String, actions: RowActions, onOpen: (
         if (item.playall && actions.onPlayAll != null) {
             RowButton(Icons.Filled.PlayArrow, R.string.play_all) { actions.onPlayAll.invoke(item) }
         }
-        if (item.fav != null && actions.onStar != null) {
-            RowButton(Icons.Filled.StarBorder, R.string.radio_fav_add) { actions.onStar.invoke(item) }
-        }
-        if (actions.onRemove != null) {
-            RowButton(Icons.Filled.Delete, R.string.radio_fav_remove) { actions.onRemove.invoke(item) }
+        if (actions.onHeart != null) {
+            val hearted = actions.hearted(item)
+            if (hearted) RowButton(Icons.Filled.Favorite, R.string.radio_fav_remove) { actions.onHeart.invoke(item) }
+            else if (item.fav != null) RowButton(Icons.Filled.FavoriteBorder, R.string.radio_fav_add) { actions.onHeart.invoke(item) }
         }
         if (item.browsable) {
             Icon(

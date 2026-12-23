@@ -41,7 +41,6 @@ import pl.synchrofazotron.core.jellyfin.JellyfinTrack
 import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.net.QueueInfo
 import pl.synchrofazotron.core.net.TuneIn
-import pl.synchrofazotron.core.prefs.phoneId
 
 /** What was asked for, so that it can be started again somewhere else. */
 sealed interface Origin {
@@ -199,15 +198,14 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
 
     /**
      * Goes on here with what the device at [address] plays, from the same moment.
-     * The device pauses only once this phone really plays. [onlyOwn]: leave music
-     * alone that somebody else started, without a word.
+     * The device pauses only once this phone really plays.
      */
-    fun takeOver(address: String, onlyOwn: Boolean) = begin {
+    fun takeOver(address: String) = begin {
         val panel = PanelClient(address)
         try {
             val q = withContext(Dispatchers.IO) { runCatching { panel.queue() }.getOrNull() }
             val now = q?.current
-            if (now == null || !q.playing || (onlyOwn && q.owner != phoneId(app))) return@begin
+            if (now == null || !q.playing) return@begin
             val started = when {
                 !canTake(q) -> false
                 now.source == "radio" -> station(now.link, now.title, "")

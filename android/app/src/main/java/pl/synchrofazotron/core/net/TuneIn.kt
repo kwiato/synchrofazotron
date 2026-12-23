@@ -12,6 +12,16 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 /**
+ * What makes a station the same one: TuneIn's links carry extra parameters that
+ * depend on who made them (this app, LMS), only the id counts.
+ */
+fun stationKey(url: String): String {
+    if ("radiotime.com/" !in url) return url
+    val id = url.substringAfter('?', "").split('&').firstOrNull { it.startsWith("id=") }
+    return if (id == null) url else "tunein:" + id.removePrefix("id=")
+}
+
+/**
  * TuneIn's directory straight from the phone (port of the web app's tunein.js):
  * lists open faster and the Pi stays out of the browsing, which once starved it
  * of memory. The device only gets "play this URL". When TuneIn cannot be

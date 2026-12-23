@@ -47,6 +47,7 @@ import pl.synchrofazotron.core.play.primarySource
 import pl.synchrofazotron.core.play.srcSub
 import pl.synchrofazotron.core.prefs.KnownDevice
 import java.net.URLEncoder
+import pl.synchrofazotron.core.net.stationKey
 
 enum class Tone { Neutral, Good, Warn, Danger }
 
@@ -680,13 +681,24 @@ class PanelSession(
     suspend fun lmsRadioSearch(q: String) = list { client.lmsRadioSearch(q) }
     suspend fun lmsFavorites(itemId: String = "") = list { client.lmsFavorites(itemId) }
     suspend fun tidalBrowse(itemId: String, search: String = "") = list { client.tidalBrowse(itemId, search) }
-    suspend fun lmsFavAdd(url: String, title: String, icon: String) {
+    suspend fun lmsFavAdd(url: String, title: String, icon: String): Boolean {
         val ok = io { client.lmsFavAdd(url, title, icon) }?.ok == true
         if (ok) postNotice(R.string.radio_fav_added, Tone.Good) else postNotice(R.string.load_failed, Tone.Danger)
+        return ok
     }
-    suspend fun lmsFavRemove(id: String) {
-        val ok = io { client.lmsFavRemove(id) }?.ok == true
+
+    /**
+     * LMS removes by position, so the list is read again first: somebody else may
+     * have changed it in the meantime. [id] is for what sits deeper, in a folder.
+     */
+    suspend fun lmsFavRemove(url: String, id: String = ""): Boolean {
+        val same = lmsFavorites()?.takeIf { it.error.isEmpty() }?.items
+            ?.filter { it.url.isNotEmpty() && stationKey(it.url) == stationKey(url) }?.map { it.id }
+        val ids = same?.ifEmpty { listOf(id).filter { it.isNotEmpty() } }
+        // from the end: the positions before it stay as they were
+        val ok = ids != null && ids.reversed().all { i -> io { client.lmsFavRemove(i) }?.ok == true }
         if (ok) postNotice(R.string.radio_fav_removed, Tone.Good) else postNotice(R.string.load_failed, Tone.Danger)
+        return ok
     }
 
     suspend fun tidal() = io { client.tidal() }

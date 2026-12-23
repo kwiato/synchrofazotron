@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import pl.synchrofazotron.core.net.Found
 import pl.synchrofazotron.core.net.Hello
 import pl.synchrofazotron.core.net.findDevice
+import pl.synchrofazotron.core.net.stationKey
 
 private val Context.dataStore by preferencesDataStore(name = "synchrofazotron")
 
@@ -116,9 +117,11 @@ class DeviceStore(private val context: Context) {
             runCatching { json.decodeFromString<List<PhoneFavorite>>(it) }.getOrNull()
         } ?: emptyList()
 
-    suspend fun addFavorite(f: PhoneFavorite) = editFavorites { old -> old.filter { it.url != f.url } + f }
+    suspend fun addFavorite(f: PhoneFavorite) = editFavorites { old -> old.without(f.url) + f }
 
-    suspend fun removeFavorite(url: String) = editFavorites { old -> old.filter { it.url != url } }
+    suspend fun removeFavorite(url: String) = editFavorites { it.without(url) }
+
+    private fun List<PhoneFavorite>.without(url: String) = stationKey(url).let { k -> filter { stationKey(it.url) != k } }
 
     private suspend fun editFavorites(change: (List<PhoneFavorite>) -> List<PhoneFavorite>) {
         context.dataStore.edit { it[favoritesKey] = json.encodeToString(change(favs(it))) }
