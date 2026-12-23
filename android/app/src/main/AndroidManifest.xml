@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- "Play here" hands TIDAL over to its own app -->
+    <queries>
+        <package android:name="com.aspiro.tidal" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -36,6 +41,16 @@
             android:name=".core.media.RemoteMediaService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Music playing on this phone ("play here"). -->
+        <service
+            android:name=".core.play.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!-- Persists the per-app language chosen via AppCompatDelegate. -->
         <service

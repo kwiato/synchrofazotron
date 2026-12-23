@@ -151,8 +151,7 @@ private fun JellyfinCard(session: PanelSession, plugin: PluginInfo, libraries: L
             })
             if (r?.flag("ok") == true) {
                 password = ""
-                libraries.jellyfin.browse.clear()       // another server, other albums
-                libraries.jellyfin.search("")
+                libraries.forgetJellyfin()              // another server, other albums
             }
         }
     }
@@ -203,7 +202,7 @@ private fun JellyfinCard(session: PanelSession, plugin: PluginInfo, libraries: L
             confirm = link.t("logout"),
             onConfirm = {
                 logout = false
-                run { link.post("/logout"); libraries.jellyfin.browse.clear(); libraries.jellyfin.search("") }
+                run { link.post("/logout"); libraries.forgetJellyfin() }
             },
             onDismiss = { logout = false },
         )
@@ -511,7 +510,7 @@ private fun PluginText(p: PluginInfo, lang: String, modifier: Modifier) {
 // --- small form pieces ----------------------------------------------------------------
 
 @Composable
-private fun Field(value: String, label: String, type: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit) {
+internal fun Field(value: String, label: String, type: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value, onValueChange = onChange, singleLine = true, label = { Text(label) },
         keyboardOptions = KeyboardOptions(
@@ -523,7 +522,7 @@ private fun Field(value: String, label: String, type: KeyboardType = KeyboardTyp
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, enabled: Boolean, onPick: () -> Unit) {
+internal fun Choice(label: String, selected: Boolean, enabled: Boolean, onPick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, enabled = enabled, onClick = { if (!selected) onPick() })
         Text(label, style = MaterialTheme.typography.bodyMedium)

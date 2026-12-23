@@ -14,6 +14,12 @@ import kotlinx.serialization.json.Json
 
 private val Context.dataStore by preferencesDataStore(name = "synchrofazotron")
 
+private const val PHONE = "phone"
+
+/** A station to play here; [home] = copied from the device. */
+@Serializable
+data class PhoneFavorite(val url: String, val title: String, val icon: String = "", val home: Boolean = false)
+
 /** A device the app has successfully talked to; url is the dedupe key. */
 @Serializable
 data class KnownDevice(val name: String, val url: String)
@@ -29,6 +35,8 @@ class DeviceStore(private val context: Context) {
     private val baseKey = stringPreferencesKey("base_url")
     private val themeKey = stringPreferencesKey("theme")
     private val tabKey = stringPreferencesKey("panel_tab")
+    private val targetKey = stringPreferencesKey("target")
+    private val favoritesKey = stringPreferencesKey("phone_favorites")
     private val knownKey = stringPreferencesKey("known_devices")
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -38,20 +46,53 @@ class DeviceStore(private val context: Context) {
     val theme: Flow<String> = context.dataStore.data.map { it[themeKey] ?: "system" }
 
     /** The main tab used last, reopened on the next start. */
-    val panelTab: Flow<String> = context.dataStore.data.map { it[tabKey] ?: "now" }
+    val panelTab: Flow<String> = context.dataStore.data.map { it[tabKey] ?: "radio" }
 
     suspend fun setPanelTab(id: String) {
         context.dataStore.edit { it[tabKey] = id }
     }
 
-    class Saved(val baseUrl: String?, val theme: String)
+    class Saved(val baseUrl: String?, val theme: String, val tab: String, val onPhone: Boolean)
 
     /** What the first frame needs, in one read. */
     suspend fun snapshot(): Saved =
-        context.dataStore.data.first().let { Saved(it[baseKey], it[themeKey] ?: "system") }
+        context.dataStore.data.first().let {
+            Saved(it[baseKey], it[themeKey] ?: "system", it[tabKey] ?: "radio", it[targetKey] == PHONE)
+        }
 
+    /** Plays on this phone; the device chosen before stays remembered. */
+    val onPhone: Flow<Boolean> = context.dataStore.data.map { it[targetKey] == PHONE }
+
+    suspend fun playOnPhone() {
+        context.dataStore.edit { it[targetKey] = PHONE }
+    }
+
+    /** Plays on the device at [url]. */
     suspend fun setBaseUrl(url: String) {
-        context.dataStore.edit { it[baseKey] = url }
+        context.dataStore.edit { it[baseKey] = url; it.remove(targetKey) }
+    }
+
+    // --- favorite stations, for playing without a device --------------------
+    // The ones kept by the device are copied each time its list is read; the
+    // ones added here are ours. LMS stays the owner of its own.
+
+    val favorites: Flow<List<PhoneFavorite>> = context.dataStore.data.map(::favs)
+
+    private fun favs(prefs: Preferences): List<PhoneFavorite> =
+        prefs[favoritesKey]?.let {
+            runCatching { json.decodeFromString<List<PhoneFavorite>>(it) }.getOrNull()
+        } ?: emptyList()
+
+    suspend fun mirrorFavorites(home: List<PhoneFavorite>) = editFavorites { old ->
+        home + old.filter { f -> !f.home && home.none { it.url == f.url } }
+    }
+
+    suspend fun addFavorite(f: PhoneFavorite) = editFavorites { old -> old.filter { it.url != f.url } + f }
+
+    suspend fun removeFavorite(url: String) = editFavorites { old -> old.filter { it.url != url } }
+
+    private suspend fun editFavorites(change: (List<PhoneFavorite>) -> List<PhoneFavorite>) {
+        context.dataStore.edit { it[favoritesKey] = json.encodeToString(change(favs(it))) }
     }
 
     suspend fun setTheme(value: String) {

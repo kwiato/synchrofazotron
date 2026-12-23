@@ -6,4 +6,5 @@
 # The JSON models are looked up by reflection; a missing one would only show as
 # "the device did not answer" at run time, so they are kept as they are.
 -keep class pl.synchrofazotron.core.net.** { *; }
--keep class pl.synchrofazotron.core.prefs.KnownDevice** { *; }
+-keep class pl.synchrofazotron.core.prefs.** { *; }
+-keep class pl.synchrofazotron.core.jellyfin.** { *; }
