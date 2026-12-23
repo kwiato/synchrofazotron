@@ -77,7 +77,8 @@ class PanelDiscovery(context: Context) {
             }
         }
 
-        nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        // no discovery on this phone is no reason to crash: an address can be typed
+        runCatching { nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
         awaitClose { runCatching { nsd.stopServiceDiscovery(listener) } }
     }
 

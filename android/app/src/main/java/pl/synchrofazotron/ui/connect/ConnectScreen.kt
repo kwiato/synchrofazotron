@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -61,6 +62,8 @@ fun ConnectScreen(
     store: DeviceStore,
     onConnected: (String) -> Unit,
     onCancel: (() -> Unit)? = null,
+    /** Set when no device has been chosen yet: the app works without one too. */
+    onPhone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var host by remember { mutableStateOf("") }
@@ -123,6 +126,12 @@ fun ConnectScreen(
                     .fillMaxWidth()
                     .padding(top = 24.dp),
             )
+
+            if (onPhone != null) {
+                OutlinedButton(onClick = onPhone, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.connect_phone))
+                }
+            }
 
             if (known.isNotEmpty()) {
                 Card(Modifier.fillMaxWidth()) {

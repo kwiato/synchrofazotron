@@ -17,19 +17,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import pl.synchrofazotron.R
+import pl.synchrofazotron.core.Notice
 import pl.synchrofazotron.core.PanelSession
 import pl.synchrofazotron.core.Tone
+import pl.synchrofazotron.core.jellyfin.Jellyfin
 import pl.synchrofazotron.core.net.LmsItem
 import pl.synchrofazotron.core.net.LmsList
 import pl.synchrofazotron.core.net.PluginInfo
 import pl.synchrofazotron.core.net.TuneIn
 import pl.synchrofazotron.core.net.flag
 import pl.synchrofazotron.core.net.str
+import pl.synchrofazotron.core.play.PhonePlayer
+import pl.synchrofazotron.core.prefs.DeviceStore
+import pl.synchrofazotron.core.prefs.PhoneFavorite
 import pl.synchrofazotron.ui.components.SegTabs
 import pl.synchrofazotron.ui.theme.Spacing
 
@@ -51,24 +57,119 @@ fun PluginInfo.reply(lang: String, r: JsonObject?, fallback: String = "conn_erro
 }
 
 /**
- * Everything browsable on one device. Lives above the screens, so a trip to
- * the settings and back finds each list where it was left.
+ * What can be browsed for one place to play. Lives above the screens, so a trip
+ * to the settings and back finds each list where it was left.
  */
-class Libraries(private val session: PanelSession, private val scope: CoroutineScope) {
+abstract class Libraries {
+    var radioMode by mutableStateOf("browse")
+    abstract val radio: Library
+    abstract val radioSearch: Library
+    abstract val favorites: Library
+    abstract val radioActions: RowActions
+    abstract val favoriteActions: RowActions
+    abstract val jellyfin: Library
+
+    /** Signed in or out: what was read belongs to somebody else. */
+    fun forgetJellyfin() {
+        jellyfin.browse.clear()
+        jellyfin.search("")
+    }
+}
+
+/** Playing here: TuneIn, stations kept on the phone, Jellyfin with its own login. */
+class PhoneLibraries(
+    private val phone: PhonePlayer,
+    private val jellyfinClient: Jellyfin,
+    private val store: DeviceStore,
+    private val scope: CoroutineScope,
+) : Libraries() {
+
+    override val radio = Library(scope, browse = { path, _ -> level(path) { TuneIn.root() } })
+    override val radioSearch = Library(
+        scope,
+        browse = { _, _ -> LmsList() },
+        find = { q, path -> level(path) { TuneIn.search(q) } },
+    )
+    override val favorites = Library(
+        scope,
+        browse = { _, _ ->
+            LmsList(
+                items = store.favorites.first().map {
+                    LmsItem(title = it.title, icon = it.icon, url = it.url, id = it.url, playable = true)
+                },
+            )
+        },
+    )
+
+    private suspend fun level(path: List<LmsItem>, root: suspend () -> LmsList?): LmsList? {
+        val top = path.lastOrNull() ?: return root()
+        return TuneIn.browse(top.url)
+    }
+
+    override val radioActions = RowActions(
+        onPlay = { phone.playStation(it.url, it.title, it.icon) },
+        onStar = { item ->
+            item.fav?.let { f ->
+                scope.launch {
+                    store.addFavorite(PhoneFavorite(f.url, f.title, f.icon))
+                    favorites.browse.clear()
+                    phone.show(Notice(res = R.string.radio_fav_added, tone = Tone.Good))
+                }
+            }
+        },
+    )
+    override val favoriteActions = RowActions(
+        onPlay = { phone.playStation(it.url, it.title, it.icon) },
+        onRemove = {
+            scope.launch {
+                store.removeFavorite(it.url)
+                favorites.browse.refresh()
+                phone.show(Notice(res = R.string.radio_fav_removed, tone = Tone.Good))
+            }
+        },
+    )
+
+    override val jellyfin = Library(
+        scope,
+        browse = { path, start -> jellyfinClient.browse(path.lastOrNull()?.itemId ?: "root", start) },
+        find = { q, path ->
+            val top = path.lastOrNull()
+            if (top == null) jellyfinClient.search(q) else jellyfinClient.browse(top.itemId, 0)
+        },
+    )
+}
+
+/** Playing on a device at home: everything goes through its panel. */
+class DeviceLibraries(
+    private val session: PanelSession,
+    private val scope: CoroutineScope,
+    private val onFavorites: suspend (List<PhoneFavorite>) -> Unit,
+) : Libraries() {
 
     // --- radio: TuneIn from the phone, or through LMS when it is out of reach.
     // An item knows where it came from: a TuneIn one has a URL, an LMS one an id.
-    var radioMode by mutableStateOf("browse")
-
-    val radio = Library(scope, browse = { path, _ -> radioLevel(path) { TuneIn.root() ?: session.lmsRadio() } })
-    val radioSearch = Library(
+    override val radio = Library(scope, browse = { path, _ -> radioLevel(path) { TuneIn.root() ?: session.lmsRadio() } })
+    override val radioSearch = Library(
         scope,
         browse = { _, _ -> LmsList() },
         find = { q, path ->
             radioLevel(path, verb = "search") { TuneIn.search(q) ?: session.lmsRadioSearch(q) }
         },
     )
-    val favorites = Library(scope, browse = { path, _ -> session.lmsFavorites(path.lastOrNull()?.id.orEmpty()) })
+    override val favorites = Library(
+        scope,
+        browse = { path, _ ->
+            session.lmsFavorites(path.lastOrNull()?.id.orEmpty()).also { l ->
+                // a copy for the phone, to have the same stations away from home
+                if (path.isEmpty() && l != null && l.error.isEmpty()) {
+                    onFavorites(
+                        l.items.filter { it.playable && it.url.startsWith("http") }
+                            .map { PhoneFavorite(it.url, it.title, it.icon, home = true) },
+                    )
+                }
+            }
+        },
+    )
 
     private suspend fun radioLevel(path: List<LmsItem>, verb: String = "", root: suspend () -> LmsList?): LmsList? {
         val top = path.lastOrNull() ?: return root()?.let { it.copy(items = it.items.map { i -> i.withVerb(it.verb) }) }
@@ -80,11 +181,11 @@ class Libraries(private val session: PanelSession, private val scope: CoroutineS
 
     private fun LmsItem.withVerb(v: String) = if (verb.isEmpty() && v.isNotEmpty()) copy(verb = v) else this
 
-    val radioActions = RowActions(
+    override val radioActions = RowActions(
         onPlay = { if (it.url.isNotEmpty()) session.playUrl(it.url, it.title) else session.playRadio(it.verb, it.itemId) },
         onStar = ::star,
     )
-    val favoriteActions = RowActions(
+    override val favoriteActions = RowActions(
         onPlay = { session.playFavorite(it.id, it.url, it.title) },
         onRemove = { scope.launch { session.lmsFavRemove(it.id); favorites.browse.refresh() } },
     )
@@ -126,7 +227,7 @@ class Libraries(private val session: PanelSession, private val scope: CoroutineS
     }
 
     // --- Jellyfin (plugin)
-    val jellyfin = Library(
+    override val jellyfin = Library(
         scope,
         browse = { path, start ->
             val node = path.lastOrNull()?.itemId ?: "root"
@@ -183,11 +284,12 @@ fun RadioTab(lib: Libraries, active: Boolean) {
 }
 
 @Composable
-fun TidalTab(lib: Libraries, active: Boolean) = LibraryPane(
+fun TidalTab(lib: DeviceLibraries, active: Boolean) = LibraryPane(
     lib.tidal, active, stringResource(R.string.tidal_head), lib.tidalActions,
     searchHint = stringResource(R.string.tidal_search_hint),
 )
 
+/** Jellyfin on a device: its plugin's words, its plugin plays. */
 @Composable
 fun JellyfinTab(
     session: PanelSession,
@@ -197,23 +299,60 @@ fun JellyfinTab(
     onOpenSettings: () -> Unit,
 ) {
     val lang = appLang()
-    val t = { key: String -> plugin.text(lang, key) }
-    val level = lib.jellyfin.current.top
-    LaunchedEffect(active) { if (active) lib.jellyfin.browse.ensureLoaded() }
+    JellyfinPane(lib.jellyfin, active, { plugin.text(lang, it) }, onOpenSettings) { node, from ->
+        session.playPlugin(
+            JELLYFIN,
+            buildJsonObject { put("node", node); put("from", from) },
+        ) { plugin.reply(lang, it, if (it == null) "conn_error" else "play_fail") }
+    }
+}
+
+/** Jellyfin on this phone. */
+@Composable
+fun PhoneJellyfinTab(phone: PhonePlayer, lib: Libraries, active: Boolean, onOpenSettings: () -> Unit) {
+    val texts = jellyfinTexts()
+    JellyfinPane(lib.jellyfin, active, { texts[it] ?: it }, onOpenSettings, phone::playMusic)
+}
+
+/** The plugin's message keys in the app's own words. */
+@Composable
+fun jellyfinTexts(): Map<String, String> = mapOf(
+    "tab" to stringResource(R.string.jf_head),
+    "not_configured" to stringResource(R.string.jf_not_configured),
+    "not_configured_sub" to stringResource(R.string.jf_not_configured_sub),
+    "open_settings" to stringResource(R.string.jf_open_settings),
+    "search_ph" to stringResource(R.string.jf_search_hint),
+    "latest" to stringResource(R.string.jf_latest),
+    "artists" to stringResource(R.string.jf_artists),
+    "albums" to stringResource(R.string.jf_albums),
+    "playlists" to stringResource(R.string.jf_playlists),
+    "h_artists" to stringResource(R.string.jf_artists),
+    "h_albums" to stringResource(R.string.jf_albums),
+    "h_tracks" to stringResource(R.string.jf_tracks),
+    "bad_server" to stringResource(R.string.jf_bad_server),
+    "auth_fail" to stringResource(R.string.jf_auth_fail),
+    "unreachable" to stringResource(R.string.jf_unreachable),
+    "server_error" to stringResource(R.string.jf_server_error),
+)
+
+@Composable
+private fun JellyfinPane(
+    library: Library,
+    active: Boolean,
+    t: (String) -> String,
+    onOpenSettings: () -> Unit,
+    play: (node: String, from: String) -> Unit,
+) {
+    LaunchedEffect(active) { if (active) library.browse.ensureLoaded() }
+    val level = library.current.top
     if (level?.failed == true && level.message == "not_configured") {
         EmptyState(Icons.Filled.LibraryMusic, t("not_configured"), t("not_configured_sub")) {
             Button(onClick = onOpenSettings) { Text(t("open_settings")) }
         }
         return
     }
-    val play = { node: String, from: String ->
-        session.playPlugin(
-            JELLYFIN,
-            buildJsonObject { put("node", node); put("from", from) },
-        ) { plugin.reply(lang, it, if (it == null) "conn_error" else "play_fail") }
-    }
     LibraryPane(
-        lib.jellyfin, active, t("tab"),
+        library, active, t("tab"),
         RowActions(
             // a track plays from itself to the end of its album / playlist
             onPlay = { if (it.ctx.isEmpty()) play(it.itemId, "") else play(it.ctx, it.itemId.substringAfter(':')) },

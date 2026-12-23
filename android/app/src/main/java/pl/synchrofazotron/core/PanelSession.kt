@@ -1,5 +1,6 @@
 package pl.synchrofazotron.core
 
+import android.os.SystemClock
 import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,8 +9,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,6 +29,10 @@ import pl.synchrofazotron.core.net.Source
 import pl.synchrofazotron.core.net.StatusResponse
 import pl.synchrofazotron.core.net.VizNorm
 import pl.synchrofazotron.core.net.flag
+import pl.synchrofazotron.core.play.Deck
+import pl.synchrofazotron.core.play.Track
+import pl.synchrofazotron.core.play.primarySource
+import pl.synchrofazotron.core.play.srcSub
 import java.net.URLEncoder
 
 enum class Tone { Neutral, Good, Warn, Danger }
@@ -49,7 +57,7 @@ const val VOLUME_STEP = 5
  */
 class PanelSession(
     val baseUrl: String,
-) {
+) : Deck {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val client = PanelClient(baseUrl)
 
@@ -152,7 +160,7 @@ class PanelSession(
 
     /** True between a tap (play, next, a station) and the device reacting. */
     private val _pending = MutableStateFlow(false)
-    val pending: StateFlow<Boolean> = _pending.asStateFlow()
+    override val pending: StateFlow<Boolean> = _pending.asStateFlow()
     private var pendingFrom = ""
     private var pendingJob: Job? = null
 
@@ -204,9 +212,40 @@ class PanelSession(
 
     /** Says what is meant, going by what the screen showed: a "toggle" could do
      *  the opposite when somebody else was quicker. */
-    fun toggle(source: Source) = control(source.id, if (source.playing) "pause" else "play")
+    fun toggle(source: Source) {
+        control(source.id, if (source.playing) "pause" else "play")
+    }
 
-    fun seek(seconds: Double) {
+    // --- Deck: the source the player follows ----------------------------------
+
+    override val track: StateFlow<Track?> = _status.map(::toTrack).stateIn(scope, SharingStarted.Eagerly, null)
+
+    private fun toTrack(s: StatusResponse?): Track? {
+        val p = primarySource(s) ?: return null
+        // the cover stays while paused, otherwise the square looks empty
+        val cover = p.id == "lms" && p.detail.isNotBlank() && s?.lmsPlayerId?.isNotBlank() == true
+        return Track(
+            title = p.detail.ifBlank { p.name },
+            subtitle = srcSub(p),
+            playing = p.playing,
+            position = p.position,
+            at = if (p.playing) SystemClock.elapsedRealtime() else 0,
+            duration = if (p.id == "lms") p.duration else 0.0,
+            canSeek = p.canSeek,
+            art = if (cover) coverUrl(s!!.lmsPlayerId, p.detail) else null,
+            controllable = p.controllable && p.id.isNotBlank(),
+        )
+    }
+
+    private fun follow(action: (Source) -> Unit) {
+        primarySource(_status.value)?.takeIf { it.controllable && it.id.isNotBlank() }?.let(action)
+    }
+
+    override fun toggle() = follow(::toggle)
+    override fun next() = follow { control(it.id, "next") }
+    override fun previous() = follow { control(it.id, "prev") }
+
+    override fun seek(seconds: Double) {
         _status.update { s ->
             s?.copy(sources = s.sources.map { if (it.id == "lms") it.copy(position = seconds) else it })
         }
@@ -218,10 +257,11 @@ class PanelSession(
     }
 
     /** Starts something from a list, saying so when it goes nowhere. */
-    private fun play(request: suspend () -> OkResp) {
+    private fun play(onDone: (Boolean) -> Unit = {}, request: suspend () -> OkResp) {
         beginPending()
         scope.launch {
             val r = io(request)
+            onDone(r?.ok == true)
             if (r?.ok == true) return@launch
             endPending()
             postNotice(
@@ -235,16 +275,23 @@ class PanelSession(
         }
     }
 
-    fun playUrl(url: String, title: String) = play { client.lmsPlayUrl(url, title) }
+    fun playUrl(url: String, title: String, onDone: (Boolean) -> Unit = {}) =
+        play(onDone) { client.lmsPlayUrl(url, title) }
     fun playRadio(verb: String, itemId: String) = play { client.lmsRadioPlay(verb, itemId) }
     fun playFavorite(id: String, url: String, title: String) = play { client.lmsFavPlay(id, url, title) }
     fun playTidal(itemId: String) = play { client.tidalPlay(itemId) }
 
     /** Plays through a plugin; [explain] turns its message key into text. */
-    fun playPlugin(id: String, body: JsonObject, explain: (JsonObject?) -> Pair<String, Tone>) {
+    fun playPlugin(
+        id: String,
+        body: JsonObject,
+        onDone: (Boolean) -> Unit = {},
+        explain: (JsonObject?) -> Pair<String, Tone>,
+    ) {
         beginPending()
         scope.launch {
             val r = io { client.pluginPost(id, "/play", body) }
+            onDone(r?.flag("ok") == true)
             if (r?.flag("ok") == true) return@launch
             endPending()
             val (text, tone) = explain(r)

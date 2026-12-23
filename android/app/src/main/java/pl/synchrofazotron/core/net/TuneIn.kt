@@ -62,6 +62,44 @@ object TuneIn {
         }
     }
 
+    /**
+     * The addresses a player can open for a station, best first; empty = none.
+     * TuneIn hands out a link to a list of streams, some stations a playlist file.
+     */
+    suspend fun streams(url: String): List<String> {
+        val id = Regex("[?&]id=([st]\\d+)").find(url)?.groupValues?.get(1)
+        if (id == null || "radiotime.com" !in url) return expand(url)
+        val body = text("https://opml.radiotime.com/Tune.ashx?render=json&formats=aac,ogg,mp3,hls&id=$id") ?: return emptyList()
+        return parseStreams(body).take(4).flatMap { expand(it) }.distinct()
+    }
+
+    internal fun parseStreams(body: String): List<String> {
+        val list = runCatching { (Json.parseToJsonElement(body) as? JsonObject)?.get("body") as? JsonArray }.getOrNull()
+        return list.orEmpty().filterIsInstance<JsonObject>()
+            .filter { it.str("element") == "audio" && it.str("url").startsWith("http") }
+            // direct station addresses first, otherwise TuneIn's order
+            .sortedWith(compareBy({ it.str("is_direct") != "true" }, { it.str("position").toIntOrNull() ?: 0 }))
+            .map { it.str("url") }
+    }
+
+    /** .pls / .m3u -> the streams listed inside; anything else as it is. */
+    private suspend fun expand(url: String): List<String> {
+        val path = url.substringBefore('?').lowercase()
+        if (!path.endsWith(".pls") && !path.endsWith(".m3u")) return listOf(url)
+        return parsePlaylist(text(url).orEmpty())
+    }
+
+    internal fun parsePlaylist(text: String): List<String> =
+        Regex("https?://\\S+").findAll(text).map { it.value }.take(4).toList()
+
+    private suspend fun text(url: String): String? = try {
+        http.get(url).let { r -> if (r.status.value == 200) r.bodyAsText().take(64_000) else null }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     internal fun parse(text: String): List<LmsItem> =
         outlines((Json.parseToJsonElement(text) as? JsonObject)?.get("body") as? JsonArray)
 

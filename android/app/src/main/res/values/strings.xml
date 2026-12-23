@@ -302,4 +302,56 @@
     <!-- About -->
     <string name="about_versions">Urządzenie %1$s · aplikacja %2$s (%3$s)</string>
     <string name="about_credits">Na czym to stoi</string>
+
+    <!-- Where it plays; playing on this phone -->
+    <string name="place_title">Gdzie ma grać?</string>
+    <string name="place_phone">Ten telefon</string>
+    <string name="place_phone_note">Radio i Jellyfin, także poza domem</string>
+    <string name="place_moves">Muzyka z telefonu przeniesie się na wybrane urządzenie.</string>
+    <string name="place_checking">Sprawdzam…</string>
+    <string name="place_offline">Nie odpowiada</string>
+    <string name="place_add">Dodaj urządzenie</string>
+    <string name="place_selected">Wybrane</string>
+    <string name="place_no_jellyfin">To urządzenie nie ma wtyczki Jellyfin.</string>
+    <string name="progress_label">Postęp utworu</string>
+    <string name="now_close">Zwiń</string>
+    <string name="now_plays_on">Gra na</string>
+    <string name="place_moved">Gra na: %1$s</string>
+    <string name="connect_phone">Graj na tym telefonie</string>
+    <string name="phone_nothing">Nic nie gra. Wybierz radio albo Jellyfin.</string>
+    <string name="phone_only_home">To ulubione zagra tylko na urządzeniu w domu.</string>
+    <string name="tidal_phone_title">TIDAL na telefonie gra we własnej aplikacji</string>
+    <string name="tidal_phone_sub">Na urządzeniu w domu zagra tutaj.</string>
+    <string name="tidal_phone_open">Otwórz TIDAL</string>
+    <string name="jf_head">Jellyfin</string>
+    <string name="jf_phone_head">Jellyfin na telefonie</string>
+    <string name="jf_phone_note">Telefon łączy się z serwerem sam, bez urządzenia w domu. Zapisuje się tylko token dostępu, nie hasło.</string>
+    <string name="jf_server">Adres serwera</string>
+    <string name="jf_server_hint">Poza domem telefon musi go widzieć, np. przez Tailscale.</string>
+    <string name="jf_user">Użytkownik</string>
+    <string name="jf_password">Hasło</string>
+    <string name="jf_login">Zaloguj</string>
+    <string name="jf_logging_in">Loguję…</string>
+    <string name="jf_logout">Wyloguj</string>
+    <string name="jf_signed_in">Zalogowano jako %1$s</string>
+    <string name="jf_signed_in_now">Zalogowano.</string>
+    <string name="jf_quality">Jakość</string>
+    <string name="jf_q_auto">Automatycznie</string>
+    <string name="jf_q_original">Zawsze oryginał</string>
+    <string name="jf_q_mp3">Zawsze MP3 192</string>
+    <string name="jf_quality_note">Automatycznie: oryginał przez Wi-Fi, MP3 192 przez dane komórkowe. FLAC zużywa ok. 400 MB na godzinę, MP3 ok. 85 MB.</string>
+    <string name="jf_not_configured">Zaloguj się do Jellyfina</string>
+    <string name="jf_not_configured_sub">Telefon potrzebuje własnego logowania, osobno od urządzenia w domu.</string>
+    <string name="jf_open_settings">Otwórz ustawienia</string>
+    <string name="jf_search_hint">Szukaj wykonawców, albumów, utworów…</string>
+    <string name="jf_latest">Ostatnio dodane</string>
+    <string name="jf_artists">Wykonawcy</string>
+    <string name="jf_albums">Albumy</string>
+    <string name="jf_playlists">Playlisty</string>
+    <string name="jf_tracks">Utwory</string>
+    <string name="jf_bad_server">To nie wygląda na adres serwera.</string>
+    <string name="jf_auth_fail">Zły użytkownik albo hasło.</string>
+    <string name="jf_unreachable">Serwer Jellyfin nie odpowiada.</string>
+    <string name="jf_server_error">Serwer Jellyfin zwrócił błąd.</string>
+    <string name="about_app_version">Aplikacja %1$s (%2$s)</string>
 </resources>

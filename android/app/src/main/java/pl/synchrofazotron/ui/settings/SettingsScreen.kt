@@ -164,7 +164,10 @@ fun SettingsScreen(
                         NormalizeCard(session)
                     }
                     3 -> PluginsSection(session, libraries)
-                    else -> AboutCard(session)
+                    else -> {
+                        val info by session.info.collectAsStateWithLifecycle()
+                        AboutCard(info?.version.orEmpty())
+                    }
                 }
                 Column(Modifier.padding(bottom = 24.dp)) {}
             }
@@ -788,7 +791,7 @@ private fun RebootDialog(session: PanelSession, onClose: () -> Unit) = ConfirmDi
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppearanceCard() {
+internal fun AppearanceCard() {
     val context = LocalContext.current
     val store = remember { DeviceStore(context) }
     val scope = rememberCoroutineScope()
@@ -889,16 +892,19 @@ private val CREDITS = listOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AboutCard(session: PanelSession) {
+internal fun AboutCard(deviceVersion: String?) {
     val context = LocalContext.current
-    val info by session.info.collectAsStateWithLifecycle()
     SectionCard(Icons.Filled.Info, "Synchrofazotron") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             RingMark(size = 72.dp, modifier = Modifier.padding(vertical = 8.dp))
         }
         Text(
-            stringResource(R.string.about_versions, info?.version.orEmpty().ifBlank { "?" },
-                BuildConfig.VERSION_NAME, AppUpdater.currentSha),
+            if (deviceVersion == null) {
+                stringResource(R.string.about_app_version, BuildConfig.VERSION_NAME, AppUpdater.currentSha)
+            } else {
+                stringResource(R.string.about_versions, deviceVersion.ifBlank { "?" },
+                    BuildConfig.VERSION_NAME, AppUpdater.currentSha)
+            },
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedButton(
@@ -1193,7 +1199,7 @@ private fun ChipRow(label: String, options: List<Pair<String, String>>, selected
 }
 
 @Composable
-private fun AppUpdateCard() {
+internal fun AppUpdateCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }

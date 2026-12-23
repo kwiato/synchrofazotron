@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 // Accent kept in every theme, like the web ConsoleLogo (flickers even in mono).
-private val ShimmerCyan = Color(0xFF2DD4EE)
-private val ShimmerMagenta = Color(0xFFC26BF5)
+internal val ShimmerCyan = Color(0xFF2DD4EE)
+internal val ShimmerMagenta = Color(0xFFC26BF5)
 
 // Ported from ConsoleLogo.jsx: four arcs (gaps at 0/90/180/270), 5 rectangular
 // segments each, two concentric rows. viewBox 124, W=6 H=10, radii 40/54.
