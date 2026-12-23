@@ -44,7 +44,32 @@ data class Source(
     val duration: Double = 0.0,
     @SerialName("can_seek") val canSeek: Boolean = false,
     val tidal: String = "",     // the TIDAL track id, when that is what plays
+    val list: ListMark? = null, // there is something before or after it
 )
+
+/** Where the current entry is on the device's list; a new [id] = a new list. */
+@Serializable
+data class ListMark(val id: String = "", val index: Int = 0, val count: Int = 0)
+
+/** GET /api/list: a part of the list, from number [first] on. */
+@Serializable
+data class DeviceList(
+    val id: String = "",
+    val index: Int = 0,
+    val count: Int = 0,
+    val first: Int = 0,
+    val items: List<Entry> = emptyList(),
+) {
+    /** [art]: an address, or a path on the device. */
+    @Serializable
+    data class Entry(
+        val key: String = "",
+        val title: String = "",
+        val artist: String = "",
+        val album: String = "",
+        val art: String = "",
+    )
+}
 
 /** GET /api/volume — per-source 0..100; a key is absent when not controllable. */
 @Serializable

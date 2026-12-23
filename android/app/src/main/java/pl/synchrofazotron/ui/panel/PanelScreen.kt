@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -57,6 +58,8 @@ import pl.synchrofazotron.R
 import pl.synchrofazotron.core.PanelSession
 import pl.synchrofazotron.core.play.Deck
 import pl.synchrofazotron.core.play.primarySource
+import pl.synchrofazotron.ui.components.COVER_FLOW_HEIGHT
+import pl.synchrofazotron.ui.components.CoverFlow
 import pl.synchrofazotron.ui.components.Eq
 import pl.synchrofazotron.ui.components.GlanceRow
 import pl.synchrofazotron.ui.components.LINE_RISE
@@ -64,6 +67,7 @@ import pl.synchrofazotron.ui.components.PlayButton
 import pl.synchrofazotron.ui.components.SegTabs
 import pl.synchrofazotron.ui.components.SheetRow
 import pl.synchrofazotron.ui.components.VolumeRow
+import pl.synchrofazotron.ui.components.rememberCoverFlow
 import pl.synchrofazotron.ui.library.EmptyState
 import pl.synchrofazotron.ui.settings.RemotePlaceholder
 import pl.synchrofazotron.ui.settings.rememberRemote
@@ -116,13 +120,20 @@ fun TabPager(
 fun NowPlaying(deck: Deck, nothing: String, top: @Composable () -> Unit, extra: @Composable () -> Unit = {}) {
     val track by deck.track.collectAsStateWithLifecycle()
     val pending by deck.pending.collectAsStateWithLifecycle()
+    val queue by deck.queue.collectAsStateWithLifecycle()
     val p = track
+    val covers = queue?.takeIf { p != null && it.items.size > 1 && it[it.index] != null }
+    val flow = rememberCoverFlow(covers)
+    // looking through the covers: the text goes with the one in the middle
+    val shown = covers?.let { it[flow.centre] ?: it[it.index] }
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize()) {
         top()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             // the cover gives way on a low screen, the controls do not
-            val cover = minOf(maxWidth * 0.68f, (maxHeight - 290.dp).coerceAtLeast(96.dp))
+            val room = (maxHeight - 290.dp).coerceAtLeast(96.dp)
+            val cover = minOf(maxWidth * 0.68f, room)
+            val edge = maxWidth
             Column(
                 modifier = Modifier.fillMaxSize()
                     // with nothing to scroll, a pull down belongs to the card
@@ -133,7 +144,13 @@ fun NowPlaying(deck: Deck, nothing: String, top: @Composable () -> Unit, extra: 
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(
+                if (covers != null) {
+                    CoverFlow(
+                        flow, covers, minOf(edge * 0.52f, room / COVER_FLOW_HEIGHT),
+                        onPlay = deck::go,
+                        modifier = Modifier.requiredWidth(edge),      // past the padding
+                    )
+                } else Box(
                     modifier = Modifier
                         .size(cover)
                         .clip(RoundedCornerShape(22.dp))
@@ -162,21 +179,22 @@ fun NowPlaying(deck: Deck, nothing: String, top: @Composable () -> Unit, extra: 
                     }
                 }
                 Text(
-                    text = p?.title ?: nothing,
+                    text = shown?.title ?: p?.title ?: nothing,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    // one line with the covers: they must not move with the text
+                    maxLines = if (covers != null) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = Spacing.sm),
                 )
-                if (!p?.subtitle.isNullOrEmpty()) {
+                if (covers != null || !p?.subtitle.isNullOrEmpty()) {
                     Text(
-                        text = p?.subtitle.orEmpty(),
+                        text = (if (shown != null) shown.subtitle else p?.subtitle).orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
+                        maxLines = if (covers != null) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = Spacing.xs3),
                     )
@@ -187,12 +205,12 @@ fun NowPlaying(deck: Deck, nothing: String, top: @Composable () -> Unit, extra: 
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                     ) {
-                        BigSkip(Icons.Filled.SkipPrevious, R.string.action_prev, p.controllable && p.canSkip, deck::previous)
+                        BigSkip(Icons.Filled.SkipPrevious, R.string.action_prev, p.controllable && p.canSkip, { flow.follow(); deck.previous() })
                         PlayButton(
                             p.playing, pending, enabled = p.controllable, onClick = deck::toggle, size = 72.dp,
                             container = MaterialTheme.colorScheme.onSurface, content = MaterialTheme.colorScheme.surface,
                         )
-                        BigSkip(Icons.Filled.SkipNext, R.string.action_next, p.controllable && p.canSkip, deck::next)
+                        BigSkip(Icons.Filled.SkipNext, R.string.action_next, p.controllable && p.canSkip, { flow.follow(); deck.next() })
                     }
                 }
                 extra()

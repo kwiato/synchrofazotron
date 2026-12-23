@@ -79,6 +79,9 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
 
     private val _track = MutableStateFlow<Track?>(null)
     override val track: StateFlow<Track?> = _track.asStateFlow()
+    private val _queue = MutableStateFlow<DeckQueue?>(null)
+    override val queue: StateFlow<DeckQueue?> = _queue.asStateFlow()
+    private var entries: List<DeckQueue.Entry> = emptyList()
     private val _pending = MutableStateFlow(false)
     override val pending: StateFlow<Boolean> = _pending.asStateFlow()
     private val _notice = MutableStateFlow<Notice?>(null)
@@ -251,6 +254,12 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
     }
 
     private fun start(items: List<MediaItem>, index: Int, position: Double = 0.0) {
+        entries = items.map {
+            val m = it.mediaMetadata
+            DeckQueue.Entry(
+                it.mediaId, m.title?.toString().orEmpty(), under(m.artist, m.albumTitle), m.artworkUri?.toString(),
+            )
+        }
         player.setMediaItems(items, index, if (position > 0) (position * 1000).toLong() else C.TIME_UNSET)
         player.prepare()
         player.play()
@@ -283,6 +292,13 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
     override fun next() = player.seekToNext()
     override fun previous() = player.seekToPrevious()
     override fun seek(seconds: Double) = player.seekTo((seconds * 1000).toLong())
+    override fun go(number: Int) {
+        if (number !in 0 until player.mediaItemCount) return
+        player.seekToDefaultPosition(number)
+        player.prepare()
+        player.play()
+        startService()
+    }
     fun pause() = player.pause()
 
     /** Nothing to go back to: the notification goes away with it. */
@@ -353,10 +369,14 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
         }
     }
 
+    private fun under(artist: CharSequence?, album: CharSequence?): String =
+        listOfNotNull(artist, album).filter { it.isNotBlank() }.joinToString(" · ")
+
     private fun publish() {
         val item = player.currentMediaItem
         val waiting = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
         _pending.value = starting?.isActive == true || waiting
+        _queue.value = if (item == null || entries.size < 2) null else DeckQueue(player.currentMediaItemIndex, entries)
         if (item == null) { _track.value = null; return }
         val m = player.mediaMetadata
         val station = item.mediaMetadata.station?.toString().orEmpty()
@@ -370,7 +390,7 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
             title = title,
             // on a station the title is the song; say which station it is
             subtitle = if (station.isNotEmpty()) station.takeIf { it != title }.orEmpty()
-            else listOfNotNull(m.artist, m.albumTitle).filter { it.isNotBlank() }.joinToString(" · "),
+            else under(m.artist, m.albumTitle),
             playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED,
             moving = player.isPlaying,
             position = player.currentPosition / 1000.0,

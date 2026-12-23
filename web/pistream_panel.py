@@ -13,6 +13,7 @@ Listens on 0.0.0.0:8787 by default (reachable via Tailscale and LAN).
 """
 
 import glob
+import hashlib
 import html as html_mod
 import ipaddress
 import json
@@ -2706,9 +2707,79 @@ def _lms_state():
         url = str(loop[0].get("url", "")) if loop else ""
         _queue.describe(state, url)
         state["tidal"] = _tidal_track(url)
+        state["list"] = _list_mark(state, res)
         return state
     except Exception:  # noqa: BLE001
         return None
+
+
+# --- What plays before and after: the covers in the app's "now playing" ------
+# Whatever was started, also from another app: the queue below when it is ours,
+# otherwise LMS's own playlist (a TIDAL album or mix). LMS looks every track up,
+# about 10 ms each on a Zero 2 W, so only a part around the current one is read.
+_LIST_BEFORE, _LIST_AFTER = 40, 80
+
+
+def _list_mark(state, res):
+    """{"id", "index", "count"}: the list has changed when the id has."""
+    ours = state.get("queue")
+    if ours:
+        return {"id": ours["id"], "index": ours["index"], "count": len(_queue.items)}
+    try:
+        return {"id": str(res.get("playlist_timestamp") or ""),
+                "index": int(res.get("playlist_cur_index") or 0),
+                "count": int(res.get("playlist_tracks") or 0)}
+    except (TypeError, ValueError):
+        return {"id": "", "index": 0, "count": 0}
+
+
+def _list_key(url):
+    """Recognizes an entry without giving its address away."""
+    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:12] if url else ""
+
+
+def _list_art(t):
+    """A cover's address: TIDAL's own in a sensible size (the phone gets it by
+    itself), else a path on this panel."""
+    url = str(t.get("artwork_url") or "")
+    m = re.match(r"/imageproxy/(http[^/]+)/", url)
+    m = re.fullmatch(r"https?://resources\.tidal\.com/images/([0-9a-f/]+)/\d+x\d+\.jpg",
+                     urllib.parse.unquote(m.group(1)) if m else url)
+    if m:
+        return f"https://resources.tidal.com/images/{m.group(1)}/640x640.jpg"
+    if not url and t.get("coverid"):
+        url = f"/music/{t['coverid']}/cover.jpg"
+    if url and not url.startswith(("/", "http")):
+        url = "/" + url
+    return "/api/lms/art?path=" + urllib.parse.quote(url, safe="") if url else ""
+
+
+def _list():
+    """GET /api/list: the entries from number `first` on."""
+    st = _lms_state() or {}
+    mark = st.get("list") or {"id": "", "index": 0, "count": 0}
+    if st.get("queue"):
+        first, items = 0, _queue.covers()
+    else:
+        first = max(0, mark["index"] - _LIST_BEFORE)
+        res = _lms_request([_lms_pid(), ["status", first, _LIST_BEFORE + _LIST_AFTER,
+                                         "tags:alKcu"]]) if mark["count"] else {}
+        items = [{"key": _list_key(str(t.get("url", ""))), "title": str(t.get("title", "")),
+                  "artist": str(t.get("artist", "")), "album": str(t.get("album", "")),
+                  "art": _list_art(t)} for t in res.get("playlist_loop") or []]
+    return dict(mark, first=first, items=items)
+
+
+def _list_go(index, key):
+    """Plays the entry `index`, if it still is the one the phone showed."""
+    if (_lms_state() or {}).get("queue"):
+        return _queue.go(index, key)
+    res = _lms_request([_lms_pid(), ["status", index, 1, "tags:u"]])
+    loop = res.get("playlist_loop") or [{}]
+    if index < 0 or not key or _list_key(str(loop[0].get("url", ""))) != key:
+        return {"ok": False, "error": "changed"}
+    _lms_request([_lms_pid(), ["playlist", "index", str(index)]])
+    return {"ok": True}
 
 
 # --- LMS radio browsing (TuneIn) --------------------------------------------
@@ -3126,7 +3197,35 @@ class PlayQueue:
             args = (self.items, n - 1, 0.0, self.owner, self.server)
         return self.play(*args)["ok"]
 
+    def go(self, n, key):
+        """Plays the entry `n`; `key` as in covers()."""
+        with self._lock:
+            if not 0 <= n < len(self.items) or key != f"{self.id}/{n}":
+                return {"ok": False, "error": "changed"}
+            args = (self.items, n, 0.0, self.owner, self.server)
+            at, address = n - self.base, self._address(self.id, n)
+        if at >= 0:
+            # LMS has it by now, unless the list is still being added or shuffled
+            res = _lms_request([_lms_pid(), ["status", at, 1, "tags:u"]])
+            loop = res.get("playlist_loop") or [{}]
+            if loop[0].get("url") == address:
+                _lms_request([_lms_pid(), ["playlist", "index", str(at)]])
+                return {"ok": True}
+        return self.play(*args)
+
     # --- reading ---------------------------------------------------------------
+
+    def covers(self):
+        """The entries for _list(). Tracks of one album share one address of
+        their cover, so a phone gets it once."""
+        with self._lock:
+            seen, out = {}, []
+            for n, i in enumerate(self.items):
+                at = seen.setdefault(i["art"], n)
+                out.append({"key": f"{self.id}/{n}", "title": i["title"], "artist": i["artist"],
+                            "album": i["album"],
+                            "art": f"/api/queue/art?i={at}&q={self.id}" if i["art"] else ""})
+            return out
 
     def describe(self, state, url):
         """Fills an _lms_state() with what we know about the track at `url`."""
@@ -3642,7 +3741,10 @@ def _build_sources(lms, connected, streams, units):
                         # which entry of /api/queue this is; absent = LMS plays
                         # something that was not started through the queue
                         **({"queue": lms["queue"]} if lms.get("queue") else {}),
-                        **({"tidal": lms["tidal"]} if lms.get("tidal") else {})})
+                        **({"tidal": lms["tidal"]} if lms.get("tidal") else {}),
+                        # there is something before or after it, see /api/list
+                        **({"list": lms["list"]}
+                           if (lms.get("list") or {}).get("count", 0) > 1 else {})})
 
     conn = dict(connected)
     bt_playing, bt_detail = False, ""
@@ -4737,10 +4839,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(_hello()), "application/json", no_cache=True)
         elif self.path == "/api/queue":
             self._send(200, json.dumps(_queue.public()), "application/json", no_cache=True)
+        elif self.path == "/api/list":
+            try:
+                body = _list()
+            except Exception:  # noqa: BLE001 — LMS down
+                body = {"id": "", "index": 0, "count": 0, "first": 0, "items": []}
+            self._send(200, json.dumps(body), "application/json", no_cache=True)
         elif self.path.startswith("/api/queue/art?"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            i = (q.get("i") or [""])[0]
-            art = _queue.art(int(i)) if i.isdigit() else None
+            i, of = (q.get("i") or [""])[0], (q.get("q") or [_queue.id])[0]
+            art = _queue.art(int(i)) if i.isdigit() and of == _queue.id else None
             if art:
                 self._send(200, art[0], art[1])
             else:
@@ -4958,6 +5066,15 @@ class Handler(BaseHTTPRequestHandler):
             items = b.get("items")
             result = _queue.play(items if isinstance(items, list) else [], index, position,
                                  str(b.get("owner", "")), str(b.get("server", "")))
+            self._send(200, json.dumps(result), "application/json")
+        elif self.path == "/api/list/go":
+            b = self._json_body()
+            try:
+                result = _list_go(int(b.get("index", -1)), str(b.get("key", "")))
+            except (TypeError, ValueError):
+                result = {"ok": False, "error": "changed"}
+            except Exception:  # noqa: BLE001 — LMS down
+                result = {"ok": False, "error": "lms"}
             self._send(200, json.dumps(result), "application/json")
         elif self.path.startswith("/api/lms/"):
             self._send(200, json.dumps(self._lms_post(self.path, self._json_body())),

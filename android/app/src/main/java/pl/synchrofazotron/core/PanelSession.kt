@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -12,8 +13,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import pl.synchrofazotron.R
+import pl.synchrofazotron.core.net.DeviceList
 import pl.synchrofazotron.core.net.Found
 import pl.synchrofazotron.core.net.Hello
 import pl.synchrofazotron.core.net.I18nInfo
@@ -36,6 +41,7 @@ import pl.synchrofazotron.core.net.StatusResponse
 import pl.synchrofazotron.core.net.VizNorm
 import pl.synchrofazotron.core.net.flag
 import pl.synchrofazotron.core.play.Deck
+import pl.synchrofazotron.core.play.DeckQueue
 import pl.synchrofazotron.core.play.Track
 import pl.synchrofazotron.core.play.primarySource
 import pl.synchrofazotron.core.play.srcSub
@@ -56,6 +62,8 @@ data class Notice(
  *  that is usually this very phone, which already controls its own playback. */
 val REMOTE_SOURCES = setOf("lms", "airplay")
 const val VOLUME_STEP = 5
+/** This close to the end of the part we have, the next one is read. */
+private const val LIST_MARGIN = 15
 
 /**
  * Central live state for one connected device: polls /api/status + /api/volume,
@@ -306,6 +314,50 @@ class PanelSession(
             art = if (cover) coverUrl(s!!.lmsPlayerId, p.detail) else null,
             controllable = p.controllable && p.id.isNotBlank(),
         )
+    }
+
+    private var list: DeviceList? = null
+
+    /** Read when the list changes, not with every poll: it costs the device up
+     *  to a second. A long one comes in parts, the next one in good time. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val queue: StateFlow<DeckQueue?> = combine(
+        _status.map { s -> primarySource(s)?.takeIf { it.id == "lms" }?.list },
+        _address,
+    ) { mark, base -> mark to base }.distinctUntilChanged().transformLatest { (mark, base) ->
+        if (mark == null) { emit(null); return@transformLatest }
+        fun DeviceList.fits(): Boolean {
+            val at = mark.index - first
+            return id == mark.id && at in items.indices &&
+                (at >= LIST_MARGIN || first == 0) &&
+                (items.size - at > LIST_MARGIN || first + items.size >= mark.count)
+        }
+        suspend fun show(l: DeviceList) = emit(
+            DeckQueue(
+                mark.index,
+                l.items.map { DeckQueue.Entry(it.key, it.title, under(it), it.art.ifEmpty { null }?.let { a -> if (a.startsWith("/")) base + a else a }) },
+                l.first,
+            ),
+        )
+        list?.takeIf { it.id == mark.id && mark.index - it.first in it.items.indices }?.let { show(it) }
+        if (list?.fits() == true) return@transformLatest
+        repeat(3) {
+            val l = io { client.list() }
+            if (l != null && mark.index - l.first in l.items.indices) {
+                list = l
+                show(l)
+                return@transformLatest
+            }
+            delay(2_000)
+        }
+        emit(null)
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    private fun under(e: DeviceList.Entry) = listOf(e.artist, e.album).filter { it.isNotBlank() }.joinToString(" · ")
+
+    override fun go(number: Int) {
+        val key = queue.value?.get(number)?.key ?: return
+        play { client.listGo(number, key) }
     }
 
     private fun follow(action: (Source) -> Unit) {

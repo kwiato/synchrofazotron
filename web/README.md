@@ -126,6 +126,8 @@ with sensible defaults:
 | GET | `/api/hello` | JSON: the device's own id (survives renames and updates), name, LAN and Tailscale address |
 | GET | `/api/queue` | JSON: what plays as data (tracks, index, position, who started it); empty for AirPlay, TIDAL, Bluetooth |
 | POST | `/api/queue` | `{"items":[{source,id,title,artist,album,duration,url,ext,art}],"index":n,"position":s,"owner":"…","server":"…"}` — plays a list of tracks; no account needed on the device |
+| GET | `/api/list` | JSON: the entries around the current one, whatever started them (also a TIDAL album in LMS): `id`, `index`, `count`, `first`, `items[{key,title,artist,album,art}]`; `sources[].list` in the status says when it changed |
+| POST | `/api/list/go` | `{"index":n,"key":"…"}` — plays that entry; `changed` when it is no longer there |
 | GET | `/api/wifi` | JSON: current connection + saved networks (no passwords) |
 | GET | `/api/wifi/scan` | JSON: networks in range |
 | GET | `/api/lang` | JSON: current + available UI languages |

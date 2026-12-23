@@ -314,6 +314,9 @@
     <string name="place_selected">Wybrane</string>
     <string name="place_comes">Muzyka przejdzie tu z „%1$s”.</string>
     <string name="place_stays">To, co gra na „%1$s”, zostanie tam.</string>
+    <string name="flow_play">Zagraj ten utwór</string>
+    <string name="flow_next">Następna okładka</string>
+    <string name="flow_prev">Poprzednia okładka</string>
     <string name="place_tidal">Otwórz ten utwór w TIDAL</string>
     <string name="place_take">Przenieś muzykę tutaj</string>
     <string name="place_take_note">Na „%1$s” się zatrzyma.</string>

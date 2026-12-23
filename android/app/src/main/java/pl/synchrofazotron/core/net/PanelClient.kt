@@ -65,6 +65,15 @@ class PanelClient(address: String) {
             slow(25_000)                    // the device first tries the track itself
         }.body()
 
+    /** What plays before and after the current track. */
+    suspend fun list(): DeviceList = http.get("$baseUrl/api/list") { slow(10_000) }.body()
+
+    suspend fun listGo(index: Int, key: String): OkResp =
+        http.post("$baseUrl/api/list/go") {
+            json(buildJsonObject { put("index", index); put("key", key) })
+            slow(15_000)                    // may have to start the list anew
+        }.body()
+
     /** The device's display name (from /api/i18n), or null when unreachable. */
     suspend fun deviceName(): String? = runCatching {
         http.get("$baseUrl/api/i18n").body<I18nInfo>().device.ifBlank { null }

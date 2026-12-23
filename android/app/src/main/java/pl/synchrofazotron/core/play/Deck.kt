@@ -30,11 +30,25 @@ data class Track(
 }
 
 /**
+ * What plays with its neighbours. A long list on a device comes in parts, so
+ * numbers are the list's own: [items] starts at number [first].
+ */
+data class DeckQueue(val index: Int, val items: List<Entry>, val first: Int = 0) {
+    data class Entry(val key: String, val title: String, val subtitle: String, val art: String?)
+
+    val numbers: IntRange get() = first..first + items.lastIndex
+    operator fun get(number: Int): Entry? = items.getOrNull(number - first)
+}
+
+/**
  * Where the music plays: a device at home (PanelSession) or this phone
  * (PhonePlayer). The screens talk to this and do not care which one it is.
  */
 interface Deck {
     val track: StateFlow<Track?>
+
+    /** Null when there is only one thing to play, or the device cannot say. */
+    val queue: StateFlow<DeckQueue?>
 
     /** Between a tap and the player doing something about it. */
     val pending: StateFlow<Boolean>
@@ -42,6 +56,9 @@ interface Deck {
     fun next()
     fun previous()
     fun seek(seconds: Double)
+
+    /** Plays the entry [number] of [queue]. */
+    fun go(number: Int)
 }
 
 /** The source a device's player follows: first playing, else first known. */
