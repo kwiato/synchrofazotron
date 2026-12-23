@@ -43,6 +43,7 @@ data class Source(
     val position: Double = 0.0,
     val duration: Double = 0.0,
     @SerialName("can_seek") val canSeek: Boolean = false,
+    val tidal: String = "",     // the TIDAL track id, when that is what plays
 )
 
 /** GET /api/volume — per-source 0..100; a key is absent when not controllable. */

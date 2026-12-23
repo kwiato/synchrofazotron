@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoveDown
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import pl.synchrofazotron.R
 import pl.synchrofazotron.core.net.Found
 import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.play.PhonePlayer
+import pl.synchrofazotron.core.play.Tidal
 import pl.synchrofazotron.core.prefs.KnownDevice
 import pl.synchrofazotron.core.prefs.phoneId
 import pl.synchrofazotron.ui.theme.Spacing
@@ -58,6 +60,7 @@ fun PlaceSheet(
     current: String?,
     moving: Boolean,
     onPhone: (take: Boolean) -> Unit,
+    onTidal: (track: String, from: String) -> Unit,
     onDevice: (KnownDevice) -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
@@ -69,22 +72,24 @@ fun PlaceSheet(
     val context = LocalContext.current
     // what the device plays: does it come along to the phone?
     var music by remember { mutableStateOf(Music.None) }
+    var tidal by remember { mutableStateOf("") }
     LaunchedEffect(here?.address) {
         if (here == null) return@LaunchedEffect
         val phone = PhonePlayer.get(context)
-        val (q, plays) = withContext(Dispatchers.IO) {
+        val (q, playing) = withContext(Dispatchers.IO) {
             val c = PanelClient(here.address)
             try {
                 runCatching { c.queue() }.getOrNull() to
-                    (runCatching { c.status().sources.any { it.playing } }.getOrNull() == true)
+                    runCatching { c.status().sources.firstOrNull { it.playing } }.getOrNull()
             } finally { c.close() }
         }
         music = when {
-            !plays -> Music.None
+            playing == null -> Music.None
             q == null || !q.playing || !phone.canTake(q) -> Music.Stays
             q.owner == phoneId(context) -> Music.Moves
             else -> Music.CanMove
         }
+        tidal = playing?.tidal.orEmpty().takeIf { Tidal.installed(context) }.orEmpty()
     }
     LaunchedEffect(devices.map { it.url }) {
         devices.forEach { d ->
@@ -119,6 +124,13 @@ fun PlaceSheet(
                 },
                 selected = current == null, onClick = { onPhone(false) },
             )
+            if (tidal.isNotEmpty() && here != null) {
+                PlaceRow(
+                    Icons.Filled.Waves, stringResource(R.string.place_tidal),
+                    stringResource(R.string.place_take_note, here.name),
+                    selected = false, onClick = { onTidal(tidal, here.address) },
+                )
+            }
             if (music == Music.CanMove) {
                 PlaceRow(
                     Icons.Filled.MoveDown, stringResource(R.string.place_take),

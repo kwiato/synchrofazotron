@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -62,11 +63,13 @@ import pl.synchrofazotron.core.Tone
 import pl.synchrofazotron.core.jellyfin.Jellyfin
 import pl.synchrofazotron.core.media.RemoteMediaService
 import pl.synchrofazotron.core.net.Found
+import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.net.SETUP_BASE_URL
 import pl.synchrofazotron.core.net.SetupModeDetector
 import pl.synchrofazotron.core.play.Deck
 import pl.synchrofazotron.core.play.Origin
 import pl.synchrofazotron.core.play.PhonePlayer
+import pl.synchrofazotron.core.play.Tidal
 import pl.synchrofazotron.core.play.primarySource
 import pl.synchrofazotron.core.prefs.DeviceStore
 import pl.synchrofazotron.core.prefs.phoneId
@@ -223,6 +226,14 @@ fun App(saved: DeviceStore.Saved) {
             current = url.takeIf { !onPhone },
             moving = onPhone && PhonePlayer.existing?.track?.value?.playing == true,
             onPhone = ::playHere,
+            onTidal = { track, from ->
+                choosing = false
+                // The app stays with the device: coming back, one can go on there.
+                if (Tidal.openTrack(context, track)) scope.launch(Dispatchers.IO) {
+                    val c = PanelClient(from)
+                    try { runCatching { c.control("lms", "pause") } } finally { c.close() }
+                }
+            },
             onDevice = { playOn(it.url) },
             onAdd = { choosing = false; connecting = true },
             onDismiss = { choosing = false },
@@ -285,7 +296,7 @@ private fun PhoneHome(nav: Nav, store: DeviceStore, lastDevice: String?, onPickP
     val phone = remember { PhonePlayer.get(context) }
     val jellyfin = remember { Jellyfin.get(context) }
     val libraries = remember { PhoneLibraries(phone, jellyfin, store, scope) }
-    val hasTidal = remember { context.packageManager.getLaunchIntentForPackage(TIDAL_APP) != null }
+    val hasTidal = remember { Tidal.installed(context) }
     val notice by phone.notice.collectAsStateWithLifecycle()
     val openAccounts = { nav.screen = "settings" }
 
@@ -319,16 +330,12 @@ private fun PhoneHome(nav: Nav, store: DeviceStore, lastDevice: String?, onPickP
                 Icons.Filled.Waves,
                 stringResource(R.string.tidal_phone_title), stringResource(R.string.tidal_phone_sub),
             ) {
-                Button(onClick = {
-                    context.packageManager.getLaunchIntentForPackage(TIDAL_APP)?.let(context::startActivity)
-                }) { Text(stringResource(R.string.tidal_phone_open)) }
+                Button(onClick = { Tidal.open(context) }) { Text(stringResource(R.string.tidal_phone_open)) }
             }
             else -> PhoneJellyfinTab(phone, libraries, active, openAccounts)
         }
     }
 }
-
-private const val TIDAL_APP = "com.aspiro.tidal"
 
 /** Plays on a device: the app is its remote control. [address] = where it
  *  answered last; from there on the session finds its own way. */

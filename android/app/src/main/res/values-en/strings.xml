@@ -311,6 +311,7 @@
     <string name="place_selected">Selected</string>
     <string name="place_comes">The music moves here from “%1$s”.</string>
     <string name="place_stays">What plays on “%1$s” stays there.</string>
+    <string name="place_tidal">Open this track in TIDAL</string>
     <string name="place_take">Move the music here</string>
     <string name="place_take_note">It stops on “%1$s”.</string>
     <string name="place_not_taken">This phone cannot take this over. The device keeps playing.</string>

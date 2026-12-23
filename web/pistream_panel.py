@@ -2672,6 +2672,13 @@ def _lms_find_player():
     return loop[0].get("playerid", "")
 
 
+def _tidal_track(url):
+    """The TIDAL track id out of LMS's address (tidal://123.flc), or "": enough
+    for a phone to open the same track in TIDAL's own app."""
+    m = re.fullmatch(r"tidal://(\d+)(?:\.\w+)?", url)
+    return m.group(1) if m else ""
+
+
 def _lms_state():
     """Returns {'mode','title'} of the Squeezelite player, or None."""
     global _lms_playerid
@@ -2696,7 +2703,9 @@ def _lms_state():
         state = {"mode": res.get("mode", "stop"), "title": title, "artist": artist,
                  "position": num(res.get("time")), "duration": duration,
                  "can_seek": bool(res.get("can_seek"))}
-        _queue.describe(state, str(loop[0].get("url", "")) if loop else "")
+        url = str(loop[0].get("url", "")) if loop else ""
+        _queue.describe(state, url)
+        state["tidal"] = _tidal_track(url)
         return state
     except Exception:  # noqa: BLE001
         return None
@@ -3632,7 +3641,8 @@ def _build_sources(lms, connected, streams, units):
                         "can_seek": lms.get("can_seek", False),
                         # which entry of /api/queue this is; absent = LMS plays
                         # something that was not started through the queue
-                        **({"queue": lms["queue"]} if lms.get("queue") else {})})
+                        **({"queue": lms["queue"]} if lms.get("queue") else {}),
+                        **({"tidal": lms["tidal"]} if lms.get("tidal") else {})})
 
     conn = dict(connected)
     bt_playing, bt_detail = False, ""
