@@ -309,7 +309,15 @@
     <string name="place_offline">Not answering</string>
     <string name="place_add">Add a device</string>
     <string name="place_selected">Selected</string>
-    <string name="place_no_jellyfin">This device has no Jellyfin plugin.</string>
+    <string name="place_comes">The music moves here from “%1$s”.</string>
+    <string name="place_stays">What plays on “%1$s” stays there.</string>
+    <string name="place_take">Move the music here</string>
+    <string name="place_take_note">It stops on “%1$s”.</string>
+    <string name="place_not_taken">This phone cannot take this over. The device keeps playing.</string>
+    <string name="place_no_reach">This device cannot reach your Jellyfin server. You can play from the phone over Bluetooth.</string>
+    <string name="place_update">Update the device to move music from Jellyfin to it.</string>
+    <string name="jf_own">My library</string>
+    <string name="jf_home">Home library</string>
     <string name="progress_label">Track progress</string>
     <string name="now_close">Close</string>
     <string name="now_plays_on">Playing on</string>
@@ -321,8 +329,8 @@
     <string name="tidal_phone_sub">On a device at home it plays here.</string>
     <string name="tidal_phone_open">Open TIDAL</string>
     <string name="jf_head">Jellyfin</string>
-    <string name="jf_phone_head">Jellyfin on the phone</string>
-    <string name="jf_phone_note">The phone connects to the server by itself, without a device at home. Only an access token is kept, not the password.</string>
+    <string name="jf_phone_head">My Jellyfin</string>
+    <string name="jf_phone_note">Your account plays on the phone and on any Synchrofazotron, with no sign-in there. Only an access token is kept, not the password.</string>
     <string name="jf_server">Server address</string>
     <string name="jf_server_hint">Away from home the phone has to reach it, e.g. over Tailscale.</string>
     <string name="jf_user">Username</string>

@@ -16,15 +16,21 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import pl.synchrofazotron.R
+import pl.synchrofazotron.core.net.Found
+import pl.synchrofazotron.core.net.Hello
 import pl.synchrofazotron.core.net.I18nInfo
 import pl.synchrofazotron.core.net.LmsList
 import pl.synchrofazotron.core.net.OkMessage
 import pl.synchrofazotron.core.net.OkResp
 import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.net.PluginsState
+import pl.synchrofazotron.core.net.QueueRequest
 import pl.synchrofazotron.core.net.Source
 import pl.synchrofazotron.core.net.StatusResponse
 import pl.synchrofazotron.core.net.VizNorm
@@ -33,6 +39,7 @@ import pl.synchrofazotron.core.play.Deck
 import pl.synchrofazotron.core.play.Track
 import pl.synchrofazotron.core.play.primarySource
 import pl.synchrofazotron.core.play.srcSub
+import pl.synchrofazotron.core.prefs.KnownDevice
 import java.net.URLEncoder
 
 enum class Tone { Neutral, Good, Warn, Danger }
@@ -56,10 +63,35 @@ const val VOLUME_STEP = 5
  * hardware-volume-key handler, so both read the same snapshot.
  */
 class PanelSession(
-    val baseUrl: String,
+    address: String,
+    /** Finds the device at its other addresses; null = only this one (setup AP). */
+    private val route: Route? = null,
+    /** This phone, see phoneId(). */
+    private val owner: String = "",
 ) : Deck {
+    interface Route {
+        suspend fun device(): KnownDevice
+        suspend fun learned(found: Found)
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val client = PanelClient(baseUrl)
+    private val client = PanelClient(address)
+
+    private val _address = MutableStateFlow(address)
+
+    /** Where the device answers now. */
+    val address: StateFlow<String> = _address.asStateFlow()
+    val baseUrl: String get() = client.baseUrl
+
+    private val _hello = MutableStateFlow<Hello?>(null)
+
+    /** Null = not asked yet, or a panel too old to have a queue. */
+    val hello: StateFlow<Hello?> = _hello.asStateFlow()
+
+    private val _located = MutableStateFlow(route == null)
+
+    /** [hello] has been asked for: null means an old panel or no answer. */
+    val located: StateFlow<Boolean> = _located.asStateFlow()
 
     private val _status = MutableStateFlow<StatusResponse?>(null)
     val status: StateFlow<StatusResponse?> = _status.asStateFlow()
@@ -96,17 +128,13 @@ class PanelSession(
     fun postNotice(@StringRes res: Int, tone: Tone = Tone.Neutral, arg: String = "") =
         show(Notice(res = res, arg = arg, tone = tone))
 
-    private fun show(n: Notice) {
+    fun show(n: Notice) {
         _notice.value = n
         noticeJob?.cancel()
         noticeJob = scope.launch { delay(3500); _notice.value = null }
     }
 
     private var pollJob: Job? = null
-
-    init {
-        setActive(true)
-    }
 
     /**
      * The status poll runs only while the app is on screen: in the background
@@ -123,11 +151,53 @@ class PanelSession(
         }
     }
 
+    // --- the way to the device ----------------------------------------------
+    // At home the local address, elsewhere Tailscale. Looked for when the app
+    // appears, when the phone changes networks and when the device goes silent.
+
+    private val locating = Mutex()
+
+    /** Another device answers at the address we have; its state is not ours. */
+    @Volatile private var stranger = false
+
+    private suspend fun locate() {
+        if (route == null) return
+        val before = client.baseUrl
+        locating.withLock {
+            val device = route.device()
+            val found = device.find()
+            if (found != null) {
+                stranger = false
+                client.baseUrl = found.address
+                _address.value = found.address
+                _hello.value = found.hello
+                route.learned(found)
+            } else if (device.id.isNotEmpty() && client.hello()?.let { it.id != device.id } == true) {
+                stranger = true
+                _status.value = null
+                _reconnecting.value = true
+            }
+        }
+        _located.value = true
+        if (client.baseUrl != before) refreshStatus()
+    }
+
+    /** The phone has changed networks. */
+    fun networkChanged() {
+        if (pollJob?.isActive == true) scope.launch { locate() }
+    }
+
     private suspend fun pollLoop() {
         var tick = 0
         while (true) {
-            val back = refreshStatus() && _reconnecting.value
-            if (_status.value != null && _info.value == null) io { client.info() }?.let { _info.value = it }
+            if (tick == 0) scope.launch { locate() }
+            var answered = refreshStatus()
+            if (!answered && tick > 0) { locate(); answered = refreshStatus() }
+            val back = answered && _reconnecting.value
+            if (_status.value != null && _info.value == null) {
+                io { client.info() }?.let { _info.value = it }
+                if (tick > 0) locate()                  // just updated: it may know more now
+            }
             // plugins change rarely: on entry, after a lost connection, once a minute
             if (_plugins.value == null || back || tick % 20 == 0) loadPlugins()
             if (tick == 0) resumeUpdate()
@@ -139,7 +209,8 @@ class PanelSession(
     }
 
     private suspend fun refreshStatus(): Boolean {
-        val s = io { client.status() }
+        val s = if (stranger) null else io { client.status() }
+        if (stranger) return false
         if (s == null) {
             if (_status.value != null) _reconnecting.value = true
             return false
@@ -275,10 +346,32 @@ class PanelSession(
         }
     }
 
+    /** Has the device play tracks it knows nothing about, with the access they
+     *  bring along. [make] = null when the list itself could not be read. */
+    fun playQueue(onDone: (Boolean) -> Unit = {}, make: suspend () -> QueueRequest?) {
+        beginPending()
+        scope.launch {
+            val q = make()
+            val r = if (q == null) null else io { client.playQueue(q.copy(owner = owner)) }
+            onDone(r?.ok == true)
+            if (r?.ok == true) return@launch
+            endPending()
+            postNotice(
+                when {
+                    q == null -> R.string.jf_unreachable
+                    r == null -> R.string.load_failed
+                    r.error == "unreachable" -> R.string.place_no_reach
+                    else -> R.string.play_failed
+                },
+                Tone.Danger,
+            )
+        }
+    }
+
     fun playUrl(url: String, title: String, onDone: (Boolean) -> Unit = {}) =
-        play(onDone) { client.lmsPlayUrl(url, title) }
+        play(onDone) { client.lmsPlayUrl(url, title, owner) }
     fun playRadio(verb: String, itemId: String) = play { client.lmsRadioPlay(verb, itemId) }
-    fun playFavorite(id: String, url: String, title: String) = play { client.lmsFavPlay(id, url, title) }
+    fun playFavorite(id: String, url: String, title: String) = play { client.lmsFavPlay(id, url, title, owner) }
     fun playTidal(itemId: String) = play { client.tidalPlay(itemId) }
 
     /** Plays through a plugin; [explain] turns its message key into text. */
@@ -290,7 +383,7 @@ class PanelSession(
     ) {
         beginPending()
         scope.launch {
-            val r = io { client.pluginPost(id, "/play", body) }
+            val r = io { client.pluginPost(id, "/play", JsonObject(body + ("owner" to JsonPrimitive(owner)))) }
             onDone(r?.flag("ok") == true)
             if (r?.flag("ok") == true) return@launch
             endPending()
@@ -551,18 +644,19 @@ class PanelSession(
     suspend fun tidalShow(show: Boolean) = io { client.tidalShow(show) }.also { refreshStatus() }
     suspend fun tidalForget(id: String) = io { client.tidalForget(id) }.also { refreshStatus() }
 
-    /** LMS artwork through the panel: LMS's own port is often out of reach. */
-    fun artUrl(path: String): String =
-        if (path.isBlank()) "" else "$baseUrl/api/lms/art?path=" + URLEncoder.encode(path, "UTF-8")
+    /** LMS artwork through the panel: LMS's own port is often out of reach. A path
+     *  on the device: lists outlive the address they were read from. */
+    private fun artPath(path: String): String =
+        if (path.isBlank()) "" else "/api/lms/art?path=" + URLEncoder.encode(path, "UTF-8")
 
     /** The cover of the current LMS track; [title] only makes the URL change with it. */
-    fun coverUrl(playerId: String, title: String): String = artUrl(
+    fun coverUrl(playerId: String, title: String): String = baseUrl + artPath(
         "/music/current/cover.jpg?player=" + URLEncoder.encode(playerId, "UTF-8") +
             "&_t=" + URLEncoder.encode(title, "UTF-8"),
     )
 
     private suspend fun list(block: suspend () -> LmsList): LmsList? =
-        io(block)?.let { l -> l.copy(items = l.items.map { it.copy(icon = artUrl(it.icon)) }) }
+        io(block)?.let { l -> l.copy(items = l.items.map { it.copy(icon = artPath(it.icon)) }) }
 
     private suspend fun <T> io(block: suspend () -> T): T? =
         withContext(Dispatchers.IO) { runCatching { block() }.getOrNull() }
@@ -578,5 +672,10 @@ class PanelSession(
     fun close() {
         client.close()
         scope.cancel()
+    }
+
+    // Last: the work starts on another thread at once and uses the fields above.
+    init {
+        setActive(true)
     }
 }

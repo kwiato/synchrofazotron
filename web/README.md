@@ -123,6 +123,9 @@ with sensible defaults:
 | POST | `/api/bt/forget` | `{"mac":"..."}` — removes the pairing |
 | POST | `/api/name` | `{"name":"..."}` — renames the device (hostname, BT alias, AirPlay/LMS) |
 | GET | `/api/status` | JSON: BT state, connected devices, active sources, services |
+| GET | `/api/hello` | JSON: the device's own id (survives renames and updates), name, LAN and Tailscale address |
+| GET | `/api/queue` | JSON: what plays as data (tracks, index, position, who started it); empty for AirPlay, TIDAL, Bluetooth |
+| POST | `/api/queue` | `{"items":[{source,id,title,artist,album,duration,url,ext,art}],"index":n,"position":s,"owner":"…","server":"…"}` — plays a list of tracks; no account needed on the device |
 | GET | `/api/wifi` | JSON: current connection + saved networks (no passwords) |
 | GET | `/api/wifi/scan` | JSON: networks in range |
 | GET | `/api/lang` | JSON: current + available UI languages |
@@ -136,6 +139,13 @@ with sensible defaults:
 | POST | `/api/plugins/install` / `uninstall` | `{"id":"…"}` — runs the plugin's script as a transient unit, panel restarts after |
 | GET/POST | `/api/p/<id>/…` | forwarded to that plugin's `handle()` |
 | GET | `/plugins/<id>/ui.js` | the plugin's UI module, imported by the SPA at runtime |
+
+**The queue and whose account it is.** An account belongs to a person (their
+phone), not to the device: like a Cast target, it is given what to play. Track
+addresses may carry access to somebody's server, so the panel keeps them in
+memory only, never returns them, and gives LMS local addresses
+(`/api/stream/<queue>/<n>`, answered only to the device itself). The price: a
+panel restart ends the queue.
 
 Plugins (`plugins/<id>/` next to the script, `web/plugins/` in the repo) are
 described in [plugins/README.md](plugins/README.md).

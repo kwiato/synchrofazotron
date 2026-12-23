@@ -146,6 +146,12 @@ export function SettingsCard({ t, api }) {
     reload();
   };
 
+  const share = async (e) => {
+    const j = await api.post('/config', { shared: e.currentTarget.checked }).catch(() => ({ ok: false }));
+    toast(t(j.ok ? 'saved' : 'conn_error'), j.ok ? 'good' : 'danger');
+    reload();
+  };
+
   const pill = !st || st.reachable == null ? null
     : html`<span class=${'pill ' + (st.reachable ? 'on' : 'off')}>${t(st.reachable ? 'online' : 'offline')}</span>`;
 
@@ -163,6 +169,16 @@ export function SettingsCard({ t, api }) {
           <option value="mp3">${t('q_mp3')}</option>
         </select>
         <p class="muted small">${t('quality_hint')}</p>
+        <div class="card-head">
+          <div>
+            <b>${t('shared')}</b>
+            <p class="muted small">${t('shared_hint')}</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" checked=${st.shared !== false} onChange=${share} />
+            <span class="knob"></span>
+          </label>
+        </div>
         <button class="btn sec" onClick=${logout}>${t('logout')}</button>
       ` : html`
         <p class="muted">${t('note')}</p>

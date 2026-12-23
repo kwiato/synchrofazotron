@@ -31,6 +31,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import pl.synchrofazotron.core.net.LmsItem
 import pl.synchrofazotron.core.net.LmsList
+import pl.synchrofazotron.core.net.QueueItem
+import pl.synchrofazotron.core.net.QueueRequest
 import pl.synchrofazotron.core.net.str
 import java.io.File
 import java.util.UUID
@@ -43,6 +45,8 @@ data class JellyfinAccount(
     val userId: String,
     val user: String,
     val quality: String = "auto",
+    /** The server's own id: a device may know the same one by another address. */
+    val serverId: String = "",
 )
 
 class JellyfinTrack(
@@ -52,6 +56,7 @@ class JellyfinTrack(
     val album: String,
     val seconds: Double,
     val art: String,
+    val ext: String = "",
 )
 
 /**
@@ -73,6 +78,7 @@ class Jellyfin private constructor(private val app: Context) {
 
         private const val PAGE = 200
         private const val MAX_TRACKS = 300
+        private const val IDS_AT_ONCE = 100             // they travel in the address
         private const val FIELDS = "PrimaryImageAspectRatio,ProductionYear"
         private const val MP3_BITRATE = 192_000
         private val NODE = Regex("^(artist|album|playlist|track):([0-9a-fA-F]{32})$")
@@ -222,18 +228,61 @@ class Jellyfin private constructor(private val app: Context) {
                 )
                 else -> get("/Playlists/$id/Items", limit)
             }
-            items(r).filter { it.str("Type") == "Audio" }.map {
-                JellyfinTrack(
-                    id = it.str("Id"),
-                    title = it.str("Name"),
-                    artist = artist(it),
-                    album = it.str("Album"),
-                    // ticks of 100 ns
-                    seconds = (it.str("RunTimeTicks").toDoubleOrNull() ?: 0.0) / 10_000_000,
-                    art = art(it, 640),
-                )
-            }
+            items(r).mapNotNull(::track)
         }.first
+    }
+
+    /** The tracks with these ids, in this order, without the ones this account
+     *  cannot see; null = no answer. */
+    suspend fun byIds(ids: List<String>): List<JellyfinTrack>? = attempt {
+        val found = ids.distinct().chunked(IDS_AT_ONCE).flatMap { some ->
+            items(get("/Items", mapOf("Ids" to some.joinToString(",")))).mapNotNull(::track)
+        }.associateBy { it.id }
+        ids.mapNotNull { found[it] }
+    }.first
+
+    private fun track(it: JsonObject): JellyfinTrack? {
+        if (it.str("Type") != "Audio") return null
+        return JellyfinTrack(
+            id = it.str("Id"),
+            title = it.str("Name"),
+            artist = artist(it),
+            album = it.str("Album"),
+            // ticks of 100 ns
+            seconds = (it.str("RunTimeTicks").toDoubleOrNull() ?: 0.0) / 10_000_000,
+            art = art(it, 640),
+            ext = it.str("Container").substringBefore(',').trim(),
+        )
+    }
+
+    /**
+     * Tracks for a device to play with this account's access: it needs no login of
+     * its own, and keeps the addresses in memory for as long as they play.
+     */
+    suspend fun forDevice(tracks: List<JellyfinTrack>, index: Int, position: Double = 0.0): QueueRequest? {
+        val a = _account.value ?: return null
+        if (tracks.isEmpty()) return null
+        val mp3 = a.quality == "mp3"
+        return QueueRequest(
+            items = tracks.map {
+                QueueItem(
+                    source = "jellyfin", id = it.id, title = it.title, artist = it.artist, album = it.album,
+                    duration = it.seconds, url = streamUrl(a, it.id, mp3), ext = if (mp3) "mp3" else it.ext, art = it.art,
+                )
+            },
+            index = index,
+            position = position,
+            server = serverId(),
+        )
+    }
+
+    /** Asked once and kept with the account; empty = no answer. */
+    suspend fun serverId(): String {
+        val a = _account.value ?: return ""
+        if (a.serverId.isNotEmpty()) return a.serverId
+        val id = attempt { http.get("${a.server}/System/Info/Public").json().str("Id") }.first.orEmpty()
+        if (id.isNotEmpty() && _account.value == a) save(a.copy(serverId = id))
+        return id
     }
 
     private fun albumTracks(id: String) = mapOf(
@@ -245,7 +294,10 @@ class Jellyfin private constructor(private val app: Context) {
     fun streamUrl(id: String): String {
         val a = _account.value ?: return ""
         val metered = app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
-        val mp3 = a.quality == "mp3" || (a.quality == "auto" && metered)
+        return streamUrl(a, id, mp3 = a.quality == "mp3" || (a.quality == "auto" && metered))
+    }
+
+    private fun streamUrl(a: JellyfinAccount, id: String, mp3: Boolean): String {
         val key = "api_key=${a.token}&deviceId=$deviceId"
         return if (mp3) {
             "${a.server}/Audio/$id/stream.mp3?audioCodec=mp3&audioBitRate=$MP3_BITRATE&container=mp3&$key"

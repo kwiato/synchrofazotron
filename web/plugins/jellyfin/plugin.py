@@ -14,7 +14,7 @@ API (under /api/p/jellyfin):
   GET  /state                     -> {configured, server, user, quality, server_name, reachable}
   POST /login  {server, username, password} -> {ok, message}
   POST /logout                    -> {ok}
-  POST /config {quality}          -> {ok, message}
+  POST /config {quality?, shared?} -> {ok, message}
   GET  /browse?node=&start=       -> {items:[…], total}   node: root | latest | artists |
                                      albums | playlists | artist:ID | album:ID | playlist:ID
   GET  /search?q=                 -> {items:[…]} grouped under header rows
@@ -37,7 +37,7 @@ _ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _NODE_RE = re.compile(r"^(artist|album|playlist|track):([0-9a-fA-F]{32})$")
 PAGE = 200            # list page size
 MAX_TRACKS = 300      # longest queue sent to LMS in one go
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def setup(ctx):
@@ -57,7 +57,9 @@ def _config():
     return {"server": str(c.get("server", "")), "token": str(c.get("token", "")),
             "user_id": str(c.get("user_id", "")), "user": str(c.get("user", "")),
             "device_id": str(c.get("device_id", "")) or uuid.uuid4().hex,
-            "quality": "mp3" if c.get("quality") == "mp3" else "original"}
+            "quality": "mp3" if c.get("quality") == "mp3" else "original",
+            # may people without an account of their own browse this library?
+            "shared": c.get("shared") is not False}
 
 
 def _save(cfg):
@@ -271,13 +273,33 @@ def _title(it):
     return f"{who} - {it.get('Name', '')}" if who else it.get("Name", "")
 
 
-def _play(cfg, node, start_id=""):
+def _queue_item(cfg, it):
+    """A track for the panel's queue (0.72+), which keeps the address, with our
+    token in it, to itself."""
+    ext = "mp3" if cfg["quality"] == "mp3" else (it.get("Container") or "").split(",")[0].strip()
+    art = _art_id(it)
+    return {"source": "jellyfin", "id": it["Id"], "title": it.get("Name", ""),
+            "artist": _artist_of(it), "album": it.get("Album") or "",
+            "duration": (it.get("RunTimeTicks") or 0) / 1e7, "ext": ext,
+            "url": _stream_url(cfg, it),
+            "art": f"{cfg['server']}/Items/{art}/Images/Primary?fillHeight=640&fillWidth=640"
+                   if art else ""}
+
+
+def _play(cfg, node, start_id="", owner=""):
     tracks = _tracks(cfg, node)
-    if start_id:
-        idx = next((i for i, t in enumerate(tracks) if t.get("Id") == start_id), 0)
-        tracks = tracks[idx:]
+    idx = next((i for i, t in enumerate(tracks) if t.get("Id") == start_id), 0)
     if not tracks:
         return {"ok": False, "message": "nothing"}
+    queue = _ctx.get("queue")
+    if queue and not _ctx["dev"]:
+        r = queue([_queue_item(cfg, t) for t in tracks], idx, server=_server_id(cfg),
+                  owner=owner)
+        if r["ok"]:
+            return {"ok": True, "message": "playing", "tracks": len(tracks) - idx}
+        return {"ok": False, "message": {"lms": "lms_down", "denied": "auth_fail",
+                                         "unreachable": "unreachable"}.get(r["error"], "play_fail")}
+    tracks = tracks[idx:]
     if _ctx["dev"]:
         return {"ok": False, "message": "sandbox", "tracks": len(tracks),
                 "first": _stream_url(cfg, tracks[0]).split("api_key=")[0]}
@@ -305,10 +327,25 @@ def _play(cfg, node, start_id=""):
 
 # --- API ----------------------------------------------------------------------
 
+_server_ids = {}                       # address -> the server's own id
+
+
+def _server_id(cfg):
+    """Tells two servers apart: a phone may know the same one by another address."""
+    if cfg["server"] and cfg["server"] not in _server_ids:
+        try:
+            sid = _req(cfg, "/System/Info/Public", timeout=4).get("Id", "")
+        except Exception:  # noqa: BLE001
+            return ""
+        _server_ids[cfg["server"]] = str(sid)
+    return _server_ids.get(cfg["server"], "")
+
+
 def _state():
     cfg = _config()
     out = {"configured": bool(cfg["token"] and cfg["user_id"] and cfg["server"]),
            "server": cfg["server"], "user": cfg["user"], "quality": cfg["quality"],
+           "shared": cfg["shared"],
            "server_name": "", "reachable": None}
     if cfg["server"]:
         try:
@@ -358,11 +395,16 @@ def handle(method, path, body, query):
         _save(cfg)
         return {"ok": True, "message": "logged_out"}
     if method == "POST" and path == "/config":
-        cfg["quality"] = "mp3" if (body or {}).get("quality") == "mp3" else "original"
+        if "quality" in (body or {}):
+            cfg["quality"] = "mp3" if body["quality"] == "mp3" else "original"
+        if isinstance((body or {}).get("shared"), bool):
+            cfg["shared"] = body["shared"]
         _save(cfg)
         return {"ok": True, "message": "saved"}
     if not (cfg["token"] and cfg["user_id"]):
         return {"ok": False, "message": "not_configured", "items": []}
+    if not cfg["shared"] and path != "/art":
+        return {"ok": False, "message": "not_shared", "items": []}
     try:
         if method == "GET" and path == "/browse":
             node = query.get("node", "root") or "root"
@@ -392,7 +434,7 @@ def handle(method, path, body, query):
             start = str((body or {}).get("from", ""))
             if not _NODE_RE.match(node) or (start and not _ID_RE.match(start)):
                 return {"ok": False, "message": "bad_node"}
-            return _play(cfg, node, start)
+            return _play(cfg, node, start, str((body or {}).get("owner", "")))
     except Exception as e:  # noqa: BLE001 — network / server trouble -> a message
         if isinstance(e, urllib.error.HTTPError) and e.code == 404 and path == "/art":
             return 404, {"ok": False}

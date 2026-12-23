@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +38,7 @@ PORT = int(os.environ.get("PISTREAM_PANEL_PORT", "8787"))
 BIND = os.environ.get("PISTREAM_PANEL_BIND", "0.0.0.0")
 REPO = os.environ.get("PISTREAM_REPO", "kwiato/synchrofazotron")
 BRANCH = os.environ.get("PISTREAM_BRANCH", "main")
-VERSION = "0.71.1"                 # About version; CI auto-bumps the patch part
+VERSION = "0.72.0"                 # About version; CI auto-bumps the patch part
                                    # (build-panel.yml) — bump minor/major by hand
 
 _HOSTNAME = socket.gethostname() or "Synchrofazotron"
@@ -2499,6 +2501,47 @@ def _set_device_name(name):
 
 
 # ---------------------------------------------------------------------------
+# Identity: a name can repeat and an address can belong to another device in
+# another house, so an app that remembers this one checks the id first.
+# ---------------------------------------------------------------------------
+DEVICE_ID_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "device-id")
+_device_id_lock = threading.Lock()
+_ts_ip_cache = [0.0, ""]           # [checked at, address]
+
+
+def _device_id():
+    """Random, made once, kept across updates and renames."""
+    with _device_id_lock:
+        have = _file_read(DEVICE_ID_FILE).strip()
+        if re.fullmatch(r"[0-9a-f]{16}", have):
+            return have
+        new = secrets.token_hex(8)
+        _file_write(DEVICE_ID_FILE, new + "\n")
+        return new
+
+
+def _lan_ip():
+    """This device's address in the local network, without starting a process:
+    the one the system would send from (nothing is sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def _hello():
+    """GET /api/hello: who this is and where else it can be reached."""
+    now = time.monotonic()
+    if not _ts_ip_cache[0] or now - _ts_ip_cache[0] > 300:
+        _ts_ip_cache[:] = [now, _tailscale_ip() if shutil.which("tailscale") else ""]
+    return {"id": _device_id(), "name": DEVICE_NAME, "version": VERSION,
+            "lan": f"http://{_lan_ip()}:{PORT}" if _lan_ip() else "",
+            "tailscale": f"http://{_ts_ip_cache[1]}:{PORT}" if _ts_ip_cache[1] else ""}
+
+
+# ---------------------------------------------------------------------------
 # Updates — "check" compares the installed panel file against GitHub, "run"
 # re-executes setup.sh (idempotent, keeps settings) as a transient systemd
 # unit. The transient unit is essential: web/install.sh restarts
@@ -2637,7 +2680,7 @@ def _lms_state():
             _lms_playerid = _lms_find_player() or None
         if not _lms_playerid:
             return None
-        res = _lms_request([_lms_playerid, ["status", "-", 1, "tags:adN"]])
+        res = _lms_request([_lms_playerid, ["status", "-", 1, "tags:adNu"]])
         rm = res.get("remoteMeta") or {}
         loop = res.get("playlist_loop") or []
         title = rm.get("title") or (loop[0].get("title", "") if loop else "")
@@ -2650,9 +2693,11 @@ def _lms_state():
                 return 0.0
         # duration 0 = live stream (radio): the UI shows no seek slider then
         duration = num(res.get("duration")) or num(loop[0].get("duration") if loop else 0)
-        return {"mode": res.get("mode", "stop"), "title": title, "artist": artist,
-                "position": num(res.get("time")), "duration": duration,
-                "can_seek": bool(res.get("can_seek"))}
+        state = {"mode": res.get("mode", "stop"), "title": title, "artist": artist,
+                 "position": num(res.get("time")), "duration": duration,
+                 "can_seek": bool(res.get("can_seek"))}
+        _queue.describe(state, str(loop[0].get("url", "")) if loop else "")
+        return state
     except Exception:  # noqa: BLE001
         return None
 
@@ -2950,6 +2995,254 @@ def _lms_play_url(url, title=""):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# The queue: what plays, as data
+#
+# LMS knows a list of addresses and titles. The queue also knows which album
+# track or station that is, so the music can be taken over by a phone, and a
+# phone can hand over its own: like a Cast device, this one is given what to
+# play and needs no account for it.
+#
+# The addresses of tracks may carry somebody's access to their server (a guest's
+# too). They live only here, in memory, until the next queue: never on disk,
+# never in an answer, and not in LMS either, whose playlist anybody can read.
+# LMS gets http://127.0.0.1/api/stream/<queue>/<n> and the panel fetches the
+# track (a redirect would not do: LMS remembers where it led).
+# ---------------------------------------------------------------------------
+class PlayQueue:
+    MAX_ITEMS = 500
+    PUBLIC = ("source", "id", "title", "artist", "album", "duration", "link")
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._reset()
+
+    def _reset(self):
+        self.id, self.items, self.base = "", [], 0
+        self.owner, self.server = "", ""
+        self._station_url = None       # what LMS made of the station's address
+        self._station_at = 0.0
+
+    @staticmethod
+    def _clean(it):
+        """A track as we keep it, or None when it cannot be one."""
+        if not isinstance(it, dict):
+            return None
+        url = str(it.get("url", ""))
+        if not url.startswith(("http://", "https://")):
+            return None
+        try:
+            duration = max(0.0, float(it.get("duration") or 0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        ext = str(it.get("ext", "")).lower()
+        out = {k: str(it.get(k, ""))[:300] for k in ("source", "id", "title", "artist", "album")}
+        art = str(it.get("art", ""))
+        return dict(out, url=url, duration=duration, link="",
+                    ext=ext if re.fullmatch(r"[a-z0-9]{2,5}", ext) else "",
+                    # a cover only from where the track itself comes from
+                    art=art if _same_host(art, url) else "")
+
+    def play(self, items, index=0, position=0.0, owner="", server=""):
+        """Plays a list of tracks from `index`. -> {"ok", "error"}: 'empty',
+        'unreachable' / 'denied' (seen from here), 'lms'. What was playing is
+        interrupted only once the first track has answered."""
+        tracks = [self._clean(i) for i in (items or [])[:self.MAX_ITEMS]]
+        if not tracks or None in tracks:
+            return {"ok": False, "error": "empty"}
+        index = min(max(0, index), len(tracks) - 1)
+        error = self._try(tracks[index]["url"])
+        if error:
+            return {"ok": False, "error": error}
+        with self._lock:
+            before = (self.id, self.items, self.base, self.owner, self.server,
+                      self._station_url, self._station_at)
+            self._reset()
+            self.id, self.items, self.base = secrets.token_hex(8), tracks, index
+            self.owner, self.server = str(owner)[:64], str(server)[:64]
+            qid = self.id
+        try:
+            _lms_request([_lms_pid(), ["playlist", "play", self._address(qid, index),
+                                       self._label(tracks[index])]])
+        except Exception:  # noqa: BLE001 — LMS down: the old queue still holds
+            with self._lock:
+                (self.id, self.items, self.base, self.owner, self.server,
+                 self._station_url, self._station_at) = before
+            return {"ok": False, "error": "lms"}
+        threading.Thread(target=self._follow, args=(qid, index, position), daemon=True).start()
+        return {"ok": True, "error": "", "id": qid}
+
+    def station(self, url, title, icon="", owner=""):
+        """A station LMS has just been told to play."""
+        with self._lock:
+            self._reset()
+            self.id, self.owner = secrets.token_hex(8), str(owner)[:64]
+            self.items = [{"source": "radio", "id": "", "title": str(title)[:300], "artist": "",
+                           "album": "", "duration": 0.0, "link": url, "url": "", "ext": "",
+                           "art": ""}]
+            self._station_at = time.monotonic()
+
+    def _follow(self, qid, index, position):
+        """After the first track has started: its position, then the rest."""
+        if position > 3:
+            for _ in range(20):
+                st = _lms_state() or {}
+                if self.id != qid:
+                    return
+                if st.get("mode") == "play" and st.get("can_seek"):
+                    try:
+                        _lms_request([_lms_pid(), ["time", "%.1f" % position]])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    break
+                time.sleep(0.3)
+        for n in range(index + 1, len(self.items)):
+            if self.id != qid:
+                return                 # replaced meanwhile
+            try:
+                _lms_request([_lms_pid(), ["playlist", "add", self._address(qid, n),
+                                           self._label(self.items[n])]])
+            except Exception as e:  # noqa: BLE001
+                print(f"[queue] track {n} not added: {e}", flush=True)
+                return
+
+    def before_first(self):
+        """'Previous' on the first track LMS has: the queue may know earlier
+        ones (it was started in the middle). True = went there."""
+        st = _lms_state() or {}
+        n = (st.get("queue") or {}).get("index", -1)
+        with self._lock:
+            if not self.items or n != self.base or n <= 0 or not self.items[n]["url"]:
+                return False
+            args = (self.items, n - 1, 0.0, self.owner, self.server)
+        return self.play(*args)["ok"]
+
+    # --- reading ---------------------------------------------------------------
+
+    def describe(self, state, url):
+        """Fills an _lms_state() with what we know about the track at `url`."""
+        found = self._find(url)
+        if not found:
+            return
+        qid, n, it = found
+        state["queue"] = {"id": qid, "index": n}
+        if it["source"] != "radio":    # a station names its songs itself
+            state["title"], state["artist"] = it["title"], it["artist"]
+            state["duration"] = state["duration"] or it["duration"]
+
+    def _find(self, url):
+        """(queue id, index, item) of the entry at an address, or None."""
+        with self._lock:
+            m = re.search(r"/api/stream/([0-9a-f]{16})/(\d+)", url)
+            if m:
+                n = int(m.group(2))
+                ours = m.group(1) == self.id and n < len(self.items)
+                return (self.id, n, self.items[n]) if ours else None
+            if url and self.items and self.items[0]["source"] == "radio":
+                # LMS may turn the address into another one: what it plays right
+                # after the start is the station, anything else later is not
+                if self._station_url is None and time.monotonic() - self._station_at < 20:
+                    self._station_url = url
+                return (self.id, 0, self.items[0]) if url == self._station_url else None
+            return None
+
+    def public(self):
+        """GET /api/queue: enough to go on elsewhere, and nobody's access."""
+        st = _lms_state() or {}
+        now = st.get("queue")
+        if not now:
+            return {"id": "", "items": []}
+        with self._lock:
+            return {"id": self.id, "owner": self.owner, "server": self.server,
+                    "index": now["index"], "position": st["position"],
+                    "playing": st["mode"] == "play",
+                    "items": [{k: i[k] for k in self.PUBLIC} for i in self.items]}
+
+    # --- fetching --------------------------------------------------------------
+
+    @staticmethod
+    def _address(qid, n):
+        ext = _queue.items[n]["ext"]
+        return f"http://127.0.0.1:{PORT}/api/stream/{qid}/{n}" + (f".{ext}" if ext else "")
+
+    @staticmethod
+    def _label(it):
+        return f"{it['artist']} - {it['title']}" if it["artist"] else it["title"]
+
+    @staticmethod
+    def _open(url, byte_range=""):
+        headers = {"User-Agent": "Synchrofazotron"}
+        if byte_range:
+            headers["Range"] = byte_range
+        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10)
+
+    def _try(self, url):
+        """'' when this device can fetch the track, else why not."""
+        try:
+            with self._open(url, "bytes=0-1") as r:
+                r.read(1)
+            return ""
+        except urllib.error.HTTPError as e:
+            return "denied" if e.code in (401, 403) else "unreachable"
+        except Exception:  # noqa: BLE001 — no route, no name, timed out
+            return "unreachable"
+
+    def stream(self, handler, path):
+        """GET /api/stream/<queue>/<n>: the track itself, for the player on this
+        device only — to anybody else it would be somebody's private music."""
+        found = self._find(path)
+        if handler.client_address[0] not in ("127.0.0.1", "::1") or not found:
+            handler._send(404, "not found", "text/plain")
+            return
+        try:
+            r = self._open(found[2]["url"], handler.headers.get("Range", ""))
+        except urllib.error.HTTPError as e:
+            handler._send(e.code, "", "text/plain")
+            return
+        except Exception:  # noqa: BLE001
+            handler._send(502, "", "text/plain")
+            return
+        with r:
+            handler.send_response(r.status)
+            for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                if r.headers.get(h):
+                    handler.send_header(h, r.headers[h])
+            handler.end_headers()
+            try:
+                while chunk := r.read(64 * 1024):
+                    handler.wfile.write(chunk)
+            except OSError:
+                pass                   # the player went on to something else
+
+    def current_art(self):
+        now = (_lms_state() or {}).get("queue")
+        return self.art(now["index"]) if now else None
+
+    def art(self, n):
+        """(bytes, type) of a track's cover: a phone may not reach the server."""
+        with self._lock:
+            url = self.items[n]["art"] if 0 <= n < len(self.items) else ""
+        if not url or not _art_sem.acquire(timeout=10):
+            return None
+        try:
+            with self._open(url) as r:
+                ctype = r.headers.get("Content-Type", "")
+                data = r.read(ART_MAX + 1)
+                ok = ctype.lower().startswith("image/") and len(data) <= ART_MAX
+                return (data, ctype) if ok else None
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            _art_sem.release()
+
+
+def _same_host(a, b):
+    return bool(a) and urllib.parse.urlsplit(a).netloc == urllib.parse.urlsplit(b).netloc
+
+
+_queue = PlayQueue()
+
+
 # A phone opening the Radio tab fires a burst of icon requests at once; each
 # used to hold its own handler thread + an LMS request (imageproxy fetches the
 # image from the internet per call), which once memory-spiralled the whole Pi.
@@ -2962,6 +3255,11 @@ def _lms_art(path):
     instead of needing the LMS web port (9000) reachable from the phone — which
     also makes artwork work over Tailscale. Accepts an LMS-relative path
     (/imageproxy/…, /plugins/…, /music/…) or an absolute http(s) URL."""
+    if path.startswith("/music/current/"):
+        # LMS sees only a local stream; the queue knows whose cover it is
+        art = _queue.current_art()
+        if art:
+            return art
     if any(path.startswith(p) for p in _ART_LMS_PREFIXES):
         url = f"http://127.0.0.1:{LMS_PORT}{path}"
     elif _art_url_public(path):
@@ -3331,7 +3629,10 @@ def _build_sources(lms, connected, streams, units):
                         "artist": lms.get("artist", ""),
                         "position": lms.get("position", 0),
                         "duration": lms.get("duration", 0),
-                        "can_seek": lms.get("can_seek", False)})
+                        "can_seek": lms.get("can_seek", False),
+                        # which entry of /api/queue this is; absent = LMS plays
+                        # something that was not started through the queue
+                        **({"queue": lms["queue"]} if lms.get("queue") else {})})
 
     conn = dict(connected)
     bt_playing, bt_detail = False, ""
@@ -3736,6 +4037,8 @@ def _control(source, action):
     if source == "lms":
         if not (_lms_playerid or _lms_state()):
             return False
+        if action == "prev" and _queue.before_first():
+            return True
         if action in ("next", "prev"):
             cmd = ["playlist", "index", "+1" if action == "next" else "-1"]
         else:
@@ -4077,7 +4380,10 @@ def _plugin_ctx(pid, pdir):
             "log": lambda msg: print(f"[plugin {pid}] {msg}", flush=True),
             # this device's LMS player: lms(["playlist", "play", url, title])
             # (raises when LMS is down — catch it and answer ok:false)
-            "lms": lambda params: _lms_request([_lms_pid(), list(params)])}
+            "lms": lambda params: _lms_request([_lms_pid(), list(params)]),
+            # play a list of tracks: queue(items, index, server=…), items as in
+            # PlayQueue; -> {"ok", "error"}. Keeps their addresses out of LMS.
+            "queue": lambda items, index=0, **kw: _queue.play(items, index, **kw)}
 
 
 def _plugins_load():
@@ -4417,6 +4723,20 @@ class Handler(BaseHTTPRequestHandler):
                        no_cache=True)
         elif self.path == "/healthz":
             self._send(200, "ok", "text/plain")
+        elif self.path == "/api/hello":
+            self._send(200, json.dumps(_hello()), "application/json", no_cache=True)
+        elif self.path == "/api/queue":
+            self._send(200, json.dumps(_queue.public()), "application/json", no_cache=True)
+        elif self.path.startswith("/api/queue/art?"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            i = (q.get("i") or [""])[0]
+            art = _queue.art(int(i)) if i.isdigit() else None
+            if art:
+                self._send(200, art[0], art[1])
+            else:
+                self._send(404, "no art", "text/plain")
+        elif self.path.startswith("/api/stream/"):
+            _queue.stream(self, self.path)
         elif (self.path.split("?", 1)[0] in CAPTIVE_PROBES
               and os.path.exists(AP_MARKER)):
             self._redirect(f"http://{AP_IP}/#/settings")
@@ -4619,6 +4939,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": ok, "lang": _lang,
                                         "message": T("lang_set") if ok else ""}),
                        "application/json")
+        elif self.path == "/api/queue":
+            b = self._json_body()
+            try:
+                index, position = int(b.get("index", 0)), float(b.get("position", 0) or 0)
+            except (TypeError, ValueError):
+                index, position = 0, 0.0
+            items = b.get("items")
+            result = _queue.play(items if isinstance(items, list) else [], index, position,
+                                 str(b.get("owner", "")), str(b.get("server", "")))
+            self._send(200, json.dumps(result), "application/json")
         elif self.path.startswith("/api/lms/"):
             self._send(200, json.dumps(self._lms_post(self.path, self._json_body())),
                        "application/json")
@@ -4644,10 +4974,17 @@ class Handler(BaseHTTPRequestHandler):
                 _lms_request([_lms_pid(), ["time", "%.1f" % secs]])
                 return {"ok": True}
             if path == "/api/lms/playurl":
-                return _lms_play_url(str(b.get("url", "")), str(b.get("title", "")))
+                url, title = str(b.get("url", "")), str(b.get("title", ""))
+                result = _lms_play_url(url, title)
+                if result.get("ok"):
+                    _queue.station(url, title, owner=str(b.get("owner", "")))
+                return result
             if path == "/api/lms/favorites/play":
-                return _lms_fav_play(str(b.get("id", "")), str(b.get("url", "")),
-                                     str(b.get("title", "")))
+                url, title = str(b.get("url", "")), str(b.get("title", ""))
+                result = _lms_fav_play(str(b.get("id", "")), url, title)
+                if result.get("ok") and url.startswith(("http://", "https://")):
+                    _queue.station(url, title, owner=str(b.get("owner", "")))
+                return result
             if path == "/api/lms/favorites/add":
                 return _lms_fav_add(str(b.get("url", "")), str(b.get("title", "")),
                                     str(b.get("icon", "")))

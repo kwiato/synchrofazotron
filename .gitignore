@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 web/lang
 web/name
+web/device-id
 web/bt-reconnect.json
 web/tidal-ui.json
 web/plugins-data/

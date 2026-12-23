@@ -324,10 +324,66 @@ data class RadioPlayRequest(
 )
 
 @Serializable
-data class PlayUrlRequest(val url: String, val title: String = "")
+data class PlayUrlRequest(val url: String, val title: String = "", val owner: String = "")
 
 @Serializable
-data class FavPlayRequest(val id: String = "", val url: String = "", val title: String = "")
+data class FavPlayRequest(
+    val id: String = "",
+    val url: String = "",
+    val title: String = "",
+    val owner: String = "",
+)
+
+// --- Who the device is, what it plays (panel 0.72+) -----------------------
+/** GET /api/hello: the [id] stays when the name or the address changes. */
+@Serializable
+data class Hello(
+    val id: String = "",
+    val name: String = "",
+    val version: String = "",
+    val lan: String = "",
+    val tailscale: String = "",
+)
+
+/**
+ * A track or a station in the device's queue. [url] (it may carry access to
+ * somebody's server) only ever goes to the device; it never comes back.
+ */
+@Serializable
+data class QueueItem(
+    val source: String = "",
+    val id: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val duration: Double = 0.0,
+    val link: String = "",      // a station: the address it was started with
+    val url: String = "",
+    val ext: String = "",
+    val art: String = "",
+)
+
+/** GET /api/queue; empty when the device plays something it knows nothing about. */
+@Serializable
+data class QueueInfo(
+    val owner: String = "",
+    val server: String = "",
+    val index: Int = 0,
+    val position: Double = 0.0,
+    val playing: Boolean = false,
+    val items: List<QueueItem> = emptyList(),
+) {
+    val current: QueueItem? get() = items.getOrNull(index)
+}
+
+@Serializable
+data class QueueRequest(
+    val items: List<QueueItem>,
+    val index: Int = 0,
+    val position: Double = 0.0,
+    val owner: String = "",
+    val server: String = "",
+)
 
 @Serializable
 data class FavAddRequest(val url: String, val title: String = "", val icon: String = "")

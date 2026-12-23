@@ -53,15 +53,16 @@ fun PhoneSettings(phone: PhonePlayer, jellyfin: Jellyfin, libraries: Libraries, 
             .padding(horizontal = Spacing.xs).padding(bottom = Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        PhoneJellyfinCard(phone, jellyfin, libraries, lastDevice)
+        OwnJellyfinCard(jellyfin, libraries, lastDevice, phone::show)
         AppearanceCard()
         AppUpdateCard()
         AboutCard(deviceVersion = null)
     }
 }
 
+/** One's own account, for playing here and on any device. */
 @Composable
-private fun PhoneJellyfinCard(phone: PhonePlayer, jellyfin: Jellyfin, libraries: Libraries, lastDevice: String?) {
+internal fun OwnJellyfinCard(jellyfin: Jellyfin, libraries: Libraries, lastDevice: String?, say: (Notice) -> Unit) {
     val scope = rememberCoroutineScope()
     val texts = jellyfinTexts()
     val account by jellyfin.account.collectAsStateWithLifecycle()
@@ -89,9 +90,9 @@ private fun PhoneJellyfinCard(phone: PhonePlayer, jellyfin: Jellyfin, libraries:
             if (error == null) {
                 password = ""
                 libraries.forgetJellyfin()
-                phone.show(Notice(res = R.string.jf_signed_in_now, tone = Tone.Good))
+                say(Notice(res = R.string.jf_signed_in_now, tone = Tone.Good))
             } else {
-                phone.show(Notice(text = texts[error] ?: error, tone = Tone.Danger))
+                say(Notice(text = texts[error] ?: error, tone = Tone.Danger))
             }
         }
     }
@@ -115,7 +116,7 @@ private fun PhoneJellyfinCard(phone: PhonePlayer, jellyfin: Jellyfin, libraries:
                 onClick = {
                     scope.launch {
                         busy = true
-                        phone.stop()                    // its queue belongs to the account
+                        PhonePlayer.existing?.stop()    // its queue belongs to the account
                         jellyfin.logout()
                         libraries.forgetJellyfin()
                         busy = false

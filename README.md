@@ -77,8 +77,9 @@ uninstall first when signatures mismatch):
 - **[native-debug.apk](https://github.com/kwiato/synchrofazotron/releases/download/android-native-latest/native-debug.apk)**
   — the native Kotlin/Compose app. It plays on a device at home or, with no
   device at all, on the phone itself (radio, Jellyfin with its own sign-in);
-  "Where should it play?" at the top switches, and takes the music along from
-  the phone to a device. Radio, TIDAL and Jellyfin browsers, a player that pulls
+  "Where should it play?" at the top switches and takes the music along, both
+  ways. Your own Jellyfin account plays on any device without signing in there;
+  the app finds a device by its local or Tailscale address by itself. Radio, TIDAL and Jellyfin browsers, a player that pulls
   out into "now playing", Android media controls and volume keys, all device
   settings and the plugins (Jellyfin, PC and Remote Keyboard have native cards,
   any other opens in the web panel), setup-AP auto-detection.

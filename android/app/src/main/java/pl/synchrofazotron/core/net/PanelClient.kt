@@ -24,7 +24,11 @@ import kotlinx.serialization.json.put
  * Typed client for the Synchrofazotron panel (http://<host>:8787). The panel
  * is unauthenticated (it lives behind Tailscale/LAN).
  */
-class PanelClient(private val baseUrl: String) {
+class PanelClient(address: String) {
+
+    /** Changes when the phone goes from the home network to Tailscale or back. */
+    @Volatile
+    var baseUrl: String = address
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -46,6 +50,20 @@ class PanelClient(private val baseUrl: String) {
     suspend fun health(): Boolean = runCatching {
         http.get("$baseUrl/healthz").bodyAsText().trim() == "ok"
     }.getOrDefault(false)
+
+    /** Who answers here; null = nobody, or a panel older than 0.72. */
+    suspend fun hello(): Hello? = runCatching {
+        http.get("$baseUrl/api/hello").body<Hello>().takeIf { it.id.isNotEmpty() }
+    }.getOrNull()
+
+    suspend fun queue(): QueueInfo = http.get("$baseUrl/api/queue").body()
+
+    suspend fun playQueue(q: QueueRequest): OkResp =
+        http.post("$baseUrl/api/queue") {
+            contentType(ContentType.Application.Json)
+            setBody(q)
+            slow(25_000)                    // the device first tries the track itself
+        }.body()
 
     /** The device's display name (from /api/i18n), or null when unreachable. */
     suspend fun deviceName(): String? = runCatching {
@@ -280,17 +298,17 @@ class PanelClient(private val baseUrl: String) {
             setBody(RadioPlayRequest(verb, itemId, add))
         }.body()
 
-    suspend fun lmsPlayUrl(url: String, title: String): OkResp =
+    suspend fun lmsPlayUrl(url: String, title: String, owner: String): OkResp =
         http.post("$baseUrl/api/lms/playurl") {
             contentType(ContentType.Application.Json)
-            setBody(PlayUrlRequest(url, title))
+            setBody(PlayUrlRequest(url, title, owner))
             slow(20_000)                    // the panel checks that the stream answers
         }.body()
 
-    suspend fun lmsFavPlay(id: String, url: String, title: String): OkResp =
+    suspend fun lmsFavPlay(id: String, url: String, title: String, owner: String): OkResp =
         http.post("$baseUrl/api/lms/favorites/play") {
             contentType(ContentType.Application.Json)
-            setBody(FavPlayRequest(id, url, title))
+            setBody(FavPlayRequest(id, url, title, owner))
             slow(20_000)
         }.body()
 

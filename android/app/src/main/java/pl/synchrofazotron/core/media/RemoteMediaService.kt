@@ -45,6 +45,7 @@ import pl.synchrofazotron.core.VOLUME_STEP
 import pl.synchrofazotron.core.net.PanelClient
 import pl.synchrofazotron.core.net.Source
 import pl.synchrofazotron.core.net.StatusResponse
+import pl.synchrofazotron.core.prefs.DeviceStore
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -77,6 +78,7 @@ class RemoteMediaService : Service() {
         private const val ACTION_PREV = PKG + "PREV"
         private const val ACTION_CLOSE = PKG + "CLOSE"
         const val EXTRA_BASE = "base"
+        const val EXTRA_DEVICE = "device"       // its key in DeviceStore
         const val EXTRA_SOURCE = "source"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
@@ -93,10 +95,11 @@ class RemoteMediaService : Service() {
         private const val ART_MAX_BYTES = 8 * 1024 * 1024
 
         /** Call only with the app on screen; Android refuses it otherwise. */
-        fun start(context: Context, baseUrl: String, p: Source) {
+        fun start(context: Context, baseUrl: String, device: String, p: Source) {
             val intent = Intent(context, RemoteMediaService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_BASE, baseUrl)
+                .putExtra(EXTRA_DEVICE, device)
                 .putExtra(EXTRA_SOURCE, p.id)
                 .putExtra(EXTRA_TITLE, p.detail.ifBlank { p.name })
                 .putExtra(EXTRA_ARTIST, p.artist)
@@ -130,6 +133,7 @@ class RemoteMediaService : Service() {
     private val inOrder = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
+    private val store by lazy { DeviceStore(this) }
     private lateinit var session: MediaSession
     private lateinit var volume: VolumeProvider
     private lateinit var power: PowerManager
@@ -137,6 +141,7 @@ class RemoteMediaService : Service() {
     private var closing = false             // finish() called, onDestroy() still to come
 
     private var base = ""
+    private var device = ""
     private var client: PanelClient? = null
     private var pollJob: Job? = null
     private var source = ""
@@ -210,7 +215,12 @@ class RemoteMediaService : Service() {
 
     private fun begin(intent: Intent) {
         val newBase = intent.getStringExtra(EXTRA_BASE).orEmpty()
-        if (newBase != base) {
+        val newDevice = intent.getStringExtra(EXTRA_DEVICE).orEmpty()
+        val same = client != null && newDevice.isNotEmpty() && newDevice == device
+        device = newDevice
+        if (same) {
+            moveTo(newBase)
+        } else if (newBase != base) {
             client?.let(::closeLater)
             base = newBase
             client = PanelClient(newBase)
@@ -272,6 +282,12 @@ class RemoteMediaService : Service() {
         commands.launch { running.joinAll(); old.close() }
     }
 
+    /** The same device, another way to it. */
+    private fun moveTo(address: String) {
+        base = address
+        client?.baseUrl = address
+    }
+
     // ---- polling ----------------------------------------------------------
 
     private suspend fun pollLoop() {
@@ -291,6 +307,12 @@ class RemoteMediaService : Service() {
             s to (if (lit && s != null) runCatching { c.volume().volumes }.getOrNull() else null)
         }
         if (status == null) {
+            // left home, or came back, with the phone in a pocket
+            val found = if (device.isEmpty()) null else store.device(device).find()
+            if (found != null && c === client) {
+                moveTo(found.address)
+                wake.trySend(Unit)
+            }
             if (offlineSince == 0L) offlineSince = now()
             else if (now() - offlineSince > OFFLINE_LIMIT) finish()
             return

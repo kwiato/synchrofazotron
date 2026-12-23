@@ -87,6 +87,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import pl.synchrofazotron.core.PanelSession
+import pl.synchrofazotron.core.jellyfin.Jellyfin
 import pl.synchrofazotron.core.Tone
 import pl.synchrofazotron.core.prefs.DeviceStore
 import pl.synchrofazotron.core.update.AppUpdater
@@ -124,6 +125,7 @@ fun SettingsScreen(
         pageCount = { sections.size },
     )
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     LaunchedEffect(pager.settledPage) { onSection(sections[pager.settledPage].first) }
 
     Column(Modifier.fillMaxSize()) {
@@ -154,6 +156,7 @@ fun SettingsScreen(
                     1 -> {
                         WifiCard(session)
                         ConnectionCards(session)
+                        OwnJellyfinCard(remember { Jellyfin.get(context) }, libraries, session.baseUrl, session::show)
                         TidalCard(session)
                     }
                     2 -> {

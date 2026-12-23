@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,9 @@ import pl.synchrofazotron.ui.theme.Spacing
 
 const val JELLYFIN = "jellyfin"
 
+/** Where the device answers now, for the pictures it serves ("/…" in a list). */
+val LocalDeviceUrl = compositionLocalOf { "" }
+
 /** The app's language, for strings that travel with a plugin. */
 @Composable
 fun appLang(): String = if (LocalConfiguration.current.locales[0].language == "pl") "pl" else "en"
@@ -70,7 +74,7 @@ abstract class Libraries {
     abstract val jellyfin: Library
 
     /** Signed in or out: what was read belongs to somebody else. */
-    fun forgetJellyfin() {
+    open fun forgetJellyfin() {
         jellyfin.browse.clear()
         jellyfin.search("")
     }
@@ -129,22 +133,33 @@ class PhoneLibraries(
         },
     )
 
-    override val jellyfin = Library(
-        scope,
-        browse = { path, start -> jellyfinClient.browse(path.lastOrNull()?.itemId ?: "root", start) },
-        find = { q, path ->
-            val top = path.lastOrNull()
-            if (top == null) jellyfinClient.search(q) else jellyfinClient.browse(top.itemId, 0)
-        },
-    )
+    override val jellyfin = ownJellyfin(jellyfinClient, scope)
 }
 
-/** Playing on a device at home: everything goes through its panel. */
+/** The library of the person with the phone, wherever it is going to play. */
+private fun ownJellyfin(client: Jellyfin, scope: CoroutineScope) = Library(
+    scope,
+    browse = { path, start -> client.browse(path.lastOrNull()?.itemId ?: "root", start) },
+    find = { q, path ->
+        val top = path.lastOrNull()
+        if (top == null) client.search(q) else client.browse(top.itemId, 0)
+    },
+)
+
+/**
+ * Playing on a device at home: radio, TIDAL and the household's Jellyfin go
+ * through its panel; one's own Jellyfin is read from the phone.
+ */
 class DeviceLibraries(
     private val session: PanelSession,
     private val scope: CoroutineScope,
-    private val onFavorites: suspend (List<PhoneFavorite>) -> Unit,
+    jellyfinClient: Jellyfin,
+    private val store: DeviceStore,
 ) : Libraries() {
+
+    /** Whose Jellyfin is on screen: own | home. */
+    var jellyfinMode by mutableStateOf("own")
+    override val jellyfin = ownJellyfin(jellyfinClient, scope)
 
     // --- radio: TuneIn from the phone, or through LMS when it is out of reach.
     // An item knows where it came from: a TuneIn one has a URL, an LMS one an id.
@@ -158,17 +173,7 @@ class DeviceLibraries(
     )
     override val favorites = Library(
         scope,
-        browse = { path, _ ->
-            session.lmsFavorites(path.lastOrNull()?.id.orEmpty()).also { l ->
-                // a copy for the phone, to have the same stations away from home
-                if (path.isEmpty() && l != null && l.error.isEmpty()) {
-                    onFavorites(
-                        l.items.filter { it.playable && it.url.startsWith("http") }
-                            .map { PhoneFavorite(it.url, it.title, it.icon, home = true) },
-                    )
-                }
-            }
-        },
+        browse = { path, _ -> session.lmsFavorites(path.lastOrNull()?.id.orEmpty()) },
     )
 
     private suspend fun radioLevel(path: List<LmsItem>, verb: String = "", root: suspend () -> LmsList?): LmsList? {
@@ -194,6 +199,10 @@ class DeviceLibraries(
         val f = item.fav ?: return
         scope.launch {
             session.lmsFavAdd(f.url, f.title, f.icon)
+            // a station is also this person's, to have it away from home
+            if (f.url.startsWith("http")) {
+                store.addFavorite(PhoneFavorite(f.url, f.title, f.icon.takeIf { it.startsWith("http") }.orEmpty()))
+            }
             favorites.browse.clear()        // read again on the next visit
         }
     }
@@ -226,8 +235,8 @@ class DeviceLibraries(
         return l.copy(items = l.items.filterNot { it.searchable })
     }
 
-    // --- Jellyfin (plugin)
-    override val jellyfin = Library(
+    // --- the household's Jellyfin (plugin)
+    val homeJellyfin = Library(
         scope,
         browse = { path, start ->
             val node = path.lastOrNull()?.itemId ?: "root"
@@ -242,13 +251,19 @@ class DeviceLibraries(
         },
     )
 
+    override fun forgetJellyfin() {
+        super.forgetJellyfin()
+        homeJellyfin.browse.clear()
+        homeJellyfin.search("")
+    }
+
     private fun jellyfinItems(l: LmsList?) = l?.copy(
         items = l.items.map {
             it.copy(
                 // "Album · Artist · 1997" reads better on two lines
                 title = it.title.substringBefore(" · "),
                 subtitle = it.title.substringAfter(" · ", ""),
-                icon = if (it.art.isEmpty()) "" else "${session.baseUrl}/api/p/$JELLYFIN/art?id=${it.art}",
+                icon = if (it.art.isEmpty()) "" else "/api/p/$JELLYFIN/art?id=${it.art}",
             )
         },
     )
@@ -289,17 +304,57 @@ fun TidalTab(lib: DeviceLibraries, active: Boolean) = LibraryPane(
     searchHint = stringResource(R.string.tidal_search_hint),
 )
 
-/** Jellyfin on a device: its plugin's words, its plugin plays. */
+/**
+ * Jellyfin on a device. One's own library comes first: the phone reads it and
+ * hands the device a queue. The household's one, signed in on the device, is the
+ * second choice, or the only one for a guest without an account ([own] = false).
+ */
 @Composable
 fun JellyfinTab(
     session: PanelSession,
-    lib: Libraries,
+    lib: DeviceLibraries,
+    client: Jellyfin,
+    own: Boolean,
+    plugin: PluginInfo?,
+    active: Boolean,
+    onOpenSettings: () -> Unit,
+) = Column(Modifier.fillMaxSize()) {
+    if (own && plugin != null) {
+        SegTabs(
+            items = listOf(
+                "own" to stringResource(R.string.jf_own),
+                "home" to stringResource(R.string.jf_home),
+            ),
+            active = lib.jellyfinMode,
+            onChange = { lib.jellyfinMode = it },
+            compact = true,
+            modifier = Modifier.padding(horizontal = Spacing.xs, vertical = Spacing.xs3),
+        )
+    }
+    if (own && (plugin == null || lib.jellyfinMode == "own")) {
+        val texts = jellyfinTexts()
+        JellyfinPane(lib.jellyfin, active, { texts[it] ?: it }, onOpenSettings) { node, from ->
+            session.playQueue {
+                val tracks = client.tracks(node).orEmpty()
+                client.forDevice(tracks, tracks.indexOfFirst { it.id == from }.coerceAtLeast(0))
+            }
+        }
+    } else if (plugin != null) {
+        HomeJellyfin(session, lib, plugin, active, onOpenSettings)
+    }
+}
+
+/** The plugin's words, the plugin plays. */
+@Composable
+private fun HomeJellyfin(
+    session: PanelSession,
+    lib: DeviceLibraries,
     plugin: PluginInfo,
     active: Boolean,
     onOpenSettings: () -> Unit,
 ) {
     val lang = appLang()
-    JellyfinPane(lib.jellyfin, active, { plugin.text(lang, it) }, onOpenSettings) { node, from ->
+    JellyfinPane(lib.homeJellyfin, active, { plugin.text(lang, it) }, onOpenSettings) { node, from ->
         session.playPlugin(
             JELLYFIN,
             buildJsonObject { put("node", node); put("from", from) },

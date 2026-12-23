@@ -76,7 +76,9 @@ def setup(ctx):            # once at boot; ctx is a dict:
                            #   dev (sandbox mode?), run(cmd) (the panel's _run —
                            #   a no-op in sandbox), lang() (current UI language),
                            #   log(msg), lms(params) (a command to this device's
-                           #   LMS player, e.g. ["playlist", "play", url, title])
+                           #   LMS player, e.g. ["playlist", "play", url, title]),
+                           #   queue(items, index, server=…, owner=…) (plays a
+                           #   list of tracks; keeps their addresses out of LMS)
 
 def handle(method, path, body, query):
     # every /api/p/<id>/<path> request: method "GET"/"POST", path with a

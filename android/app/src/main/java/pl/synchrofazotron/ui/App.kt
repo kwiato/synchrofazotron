@@ -1,5 +1,8 @@
 package pl.synchrofazotron.ui
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Box
@@ -19,6 +22,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -30,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,8 +53,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import pl.synchrofazotron.MainActivity
 import pl.synchrofazotron.R
 import pl.synchrofazotron.core.Notice
@@ -58,6 +61,7 @@ import pl.synchrofazotron.core.REMOTE_SOURCES
 import pl.synchrofazotron.core.Tone
 import pl.synchrofazotron.core.jellyfin.Jellyfin
 import pl.synchrofazotron.core.media.RemoteMediaService
+import pl.synchrofazotron.core.net.Found
 import pl.synchrofazotron.core.net.SETUP_BASE_URL
 import pl.synchrofazotron.core.net.SetupModeDetector
 import pl.synchrofazotron.core.play.Deck
@@ -65,6 +69,7 @@ import pl.synchrofazotron.core.play.Origin
 import pl.synchrofazotron.core.play.PhonePlayer
 import pl.synchrofazotron.core.play.primarySource
 import pl.synchrofazotron.core.prefs.DeviceStore
+import pl.synchrofazotron.core.prefs.phoneId
 import pl.synchrofazotron.ui.components.BottomNav
 import pl.synchrofazotron.ui.components.Droplet
 import pl.synchrofazotron.ui.components.Header
@@ -88,8 +93,7 @@ import pl.synchrofazotron.ui.library.PhoneJellyfinTab
 import pl.synchrofazotron.ui.library.PhoneLibraries
 import pl.synchrofazotron.ui.library.RadioTab
 import pl.synchrofazotron.ui.library.TidalTab
-import pl.synchrofazotron.ui.library.appLang
-import pl.synchrofazotron.ui.library.reply
+import pl.synchrofazotron.ui.library.LocalDeviceUrl
 import pl.synchrofazotron.ui.panel.DeviceNowExtra
 import pl.synchrofazotron.ui.panel.NowPlaying
 import pl.synchrofazotron.ui.panel.TabPager
@@ -158,12 +162,16 @@ fun App(saved: DeviceStore.Saved) {
     // Where the user is. Above the choice of place, so that switching between
     // the phone and a device keeps the tab; saveable for a language change.
     val nav = rememberNav(saved.tab) { scope.launch { store.setPanelTab(it) } }
-    val known by store.knownDevices.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Not read here: a device that says its address on every start would redraw the
+    // whole app just when its own screen is waiting to be drawn.
+    val known = store.knownDevices.collectAsStateWithLifecycle(initialValue = saved.known)
     var choosing by remember { mutableStateOf(false) }      // "where should it play?"
     var connecting by remember { mutableStateOf(false) }    // looking for a new device
     // music was playing here when a device was picked: it goes along
     var handover by remember { mutableStateOf(false) }
 
+    // [url] is the device's key; where it answers now may be another address
+    fun addressOf(url: String) = known.value.firstOrNull { it.url == url }?.address ?: url
     fun playOn(url: String) {
         // the notification still controls the previous device
         if (url != baseUrl) RemoteMediaService.stop(context)
@@ -175,8 +183,12 @@ fun App(saved: DeviceStore.Saved) {
         choosing = false
         connecting = false
     }
-    fun playHere() {
+    // What this phone started on the device comes along; somebody else's music
+    // only when asked for ([take]).
+    fun playHere(take: Boolean = false) {
         RemoteMediaService.stop(context)
+        val from = baseUrl
+        if (!onPhone && from != null) PhonePlayer.get(context).takeOver(addressOf(from), onlyOwn = !take)
         scope.launch { store.playOnPhone() }
         choosing = false
         connecting = false
@@ -190,23 +202,24 @@ fun App(saved: DeviceStore.Saved) {
             store = store,
             onConnected = ::playOn,
             onCancel = if (first) null else ({ connecting = false }),
-            onPhone = if (first) ::playHere else null,
+            onPhone = if (first) ({ playHere() }) else null,
         )
         return
     }
 
+    val address = remember(url, onPhone) { url?.let { Snapshot.withoutReadObservation { addressOf(it) } } }
     if (onPhone || url == null) {
-        PhoneHome(nav, store, lastDevice = url, onPickPlace = { choosing = true })
+        PhoneHome(nav, store, lastDevice = address, onPickPlace = { choosing = true })
     } else {
         DeviceHome(
-            url, nav, store,
+            url, address ?: url, nav, store,
             handover = handover, onHandedOver = { handover = false },
             onPickPlace = { choosing = true }, onChangeDevice = { connecting = true },
         )
     }
     if (choosing) {
         PlaceSheet(
-            devices = known,
+            known = known,
             current = url.takeIf { !onPhone },
             moving = onPhone && PhonePlayer.existing?.track?.value?.playing == true,
             onPhone = ::playHere,
@@ -317,10 +330,12 @@ private fun PhoneHome(nav: Nav, store: DeviceStore, lastDevice: String?, onPickP
 
 private const val TIDAL_APP = "com.aspiro.tidal"
 
-/** Plays on a device: the app is its remote control. */
+/** Plays on a device: the app is its remote control. [address] = where it
+ *  answered last; from there on the session finds its own way. */
 @Composable
 private fun DeviceHome(
     url: String,
+    address: String,
     nav: Nav,
     store: DeviceStore,
     handover: Boolean,
@@ -330,12 +345,25 @@ private fun DeviceHome(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val session = remember(url) { PanelSession(url) }
+    val session = remember(url) {
+        PanelSession(address, object : PanelSession.Route {
+            override suspend fun device() = store.device(url)
+            override suspend fun learned(found: Found) = store.learn(url, found)
+        }, phoneId(context))
+    }
     DisposableEffect(session) { onDispose { session.close() } }
     PollWhileVisible(session)
-    MediaControls(session)
+    WatchNetwork(session)
+    MediaControls(session, url)
     if (handover) Handover(session, onHandedOver)
-    val libraries = remember(session) { DeviceLibraries(session, scope, store::mirrorFavorites) }
+    val client = remember { Jellyfin.get(context) }
+    val libraries = remember(session) { DeviceLibraries(session, scope, client, store) }
+    val account by client.account.collectAsStateWithLifecycle()
+    val hello by session.hello.collectAsStateWithLifecycle()
+    val current by session.address.collectAsStateWithLifecycle()
+    val located by session.located.collectAsStateWithLifecycle()
+    // an older panel cannot be handed a queue; until it says so, assume it can
+    val own = account != null && (hello != null || !located)
 
     val activity = context as? MainActivity
     DisposableEffect(session, activity) {
@@ -362,11 +390,11 @@ private fun DeviceHome(
         items = buildList {
             add(item("radio", stringResource(R.string.tab_radio)))
             if (tidalTab) add(item("tidal", stringResource(R.string.tidal_head)))
-            if (jellyfin != null) add(item(JELLYFIN, jellyfin.text(appLang(), "tab")))
+            if (own || jellyfin != null) add(item(JELLYFIN, stringResource(R.string.jf_head)))
         },
         // not a source of music: a button of its own
         aside = if (vizTab) item("viz", stringResource(R.string.tab_viz)) else null,
-        complete = ready && plugins != null,
+        complete = ready && plugins != null && located,
         nothing = stringResource(R.string.now_nothing),
         place = name,
         onPickPlace = onPickPlace,
@@ -389,7 +417,7 @@ private fun DeviceHome(
                 modifier = it,
             )
         },
-        studio = { StudioScreen(session.baseUrl, onBack = nav::back) },
+        studio = { StudioScreen(current, onBack = nav::back) },
         settings = {
             SettingsScreen(
                 session = session,
@@ -401,13 +429,15 @@ private fun DeviceHome(
             )
         },
     ) { id, active ->
-        when (id) {
-            "radio" -> RadioTab(libraries, active)
-            "tidal" -> TidalTab(libraries, active)
-            JELLYFIN -> jellyfin?.let {
-                JellyfinTab(session, libraries, it, active) { nav.section = "plugins"; nav.screen = "settings" }
+        CompositionLocalProvider(LocalDeviceUrl provides current) {
+            when (id) {
+                "radio" -> RadioTab(libraries, active)
+                "tidal" -> TidalTab(libraries, active)
+                JELLYFIN -> JellyfinTab(session, libraries, client, own, jellyfin, active) {
+                    nav.section = "plugins"; nav.screen = "settings"
+                }
+                else -> VizTab(session, onOpenStudio = nav::openStudio)
             }
-            else -> VizTab(session, onOpenStudio = nav::openStudio)
         }
     }
 }
@@ -500,7 +530,7 @@ private fun Shell(
  */
 @Composable
 private fun Handover(session: PanelSession, onDone: () -> Unit) {
-    val lang = appLang()
+    val context = LocalContext.current
     LaunchedEffect(session) {
         val phone = PhonePlayer.existing
         val origin = phone?.origin
@@ -508,20 +538,17 @@ private fun Handover(session: PanelSession, onDone: () -> Unit) {
         if (phone == null || origin == null || status == null) { onDone(); return@LaunchedEffect }
 
         val started = CompletableDeferred<Boolean>()
-        var at = 0.0
         when (origin) {
             is Origin.Station -> session.playUrl(origin.url, origin.title) { started.complete(it) }
             is Origin.Music -> {
-                val plugin = withTimeoutOrNull(10_000) { session.plugins.filterNotNull().first() }
-                    ?.plugins?.firstOrNull { it.id == JELLYFIN }
-                if (plugin == null) {
-                    session.postNotice(R.string.place_no_jellyfin, Tone.Danger)
+                if (withTimeoutOrNull(5_000) { session.hello.filterNotNull().first() } == null) {
+                    session.postNotice(R.string.place_update, Tone.Warn)
                     started.complete(false)
                 } else {
-                    at = phone.positionSeconds
-                    val body = buildJsonObject { put("node", origin.node); put("from", phone.trackId) }
-                    session.playPlugin(JELLYFIN, body, { started.complete(it) }) {
-                        plugin.reply(lang, it, if (it == null) "conn_error" else "play_fail")
+                    val index = phone.index
+                    val at = phone.positionSeconds
+                    session.playQueue({ started.complete(it) }) {
+                        Jellyfin.get(context).forDevice(origin.tracks, index, at)
                     }
                 }
             }
@@ -529,13 +556,6 @@ private fun Handover(session: PanelSession, onDone: () -> Unit) {
         if (started.await()) {
             phone.stop()
             session.postNotice(R.string.place_moved, Tone.Good, status.deviceName)
-            if (at > 5) {
-                // it can seek only once the track has really started
-                val seekable = withTimeoutOrNull(8_000) {
-                    session.track.first { it?.playing == true && it.canSeek && it.duration > at }
-                }
-                if (seekable != null) session.seek(at)
-            }
         }
         onDone()
     }
@@ -546,7 +566,7 @@ private fun Handover(session: PanelSession, onDone: () -> Unit) {
  * From then on the service follows the device by itself.
  */
 @Composable
-private fun MediaControls(session: PanelSession) {
+private fun MediaControls(session: PanelSession, device: String) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val status by session.status.collectAsStateWithLifecycle()
@@ -557,10 +577,33 @@ private fun MediaControls(session: PanelSession) {
         if (id == null) return@LaunchedEffect
         // Android allows the start only while the app is on screen
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            latest?.let { RemoteMediaService.start(context, session.baseUrl, it) }
+            latest?.let { RemoteMediaService.start(context, session.baseUrl, device, it) }
         }
     }
 }
+
+/** Wi-Fi to mobile data and back: another way to the device may be the right one. */
+@Composable
+private fun WatchNetwork(session: PanelSession) {
+    val context = LocalContext.current
+    DisposableEffect(session) {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        // under a VPN the network stays the same and only what it runs over changes
+        var last = manager.activeNetwork?.let { it to onWifi(manager.getNetworkCapabilities(it)) }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val now = network to onWifi(capabilities)
+                if (now == last) return
+                last = now
+                session.networkChanged()
+            }
+        }
+        val watching = runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess
+        onDispose { if (watching) manager.unregisterNetworkCallback(callback) }
+    }
+}
+
+private fun onWifi(c: NetworkCapabilities?) = c?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
 /** Stops the session's status poll while the app is in the background. */
 @Composable

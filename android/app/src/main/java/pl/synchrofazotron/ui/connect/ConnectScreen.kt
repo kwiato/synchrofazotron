@@ -79,25 +79,29 @@ fun ConnectScreen(
     val discoveredFlow = remember(discovery) { discovery.watch() }
     val discovered by discoveredFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     // a discovered device already on the saved list would render twice
-    val fresh = discovered.filter { d -> known.none { it.url == d.url } }
+    val fresh = discovered.filter { d -> known.none { d.url in it.routes } }
 
     fun attempt(url: String, fallbackName: String) {
         if (checking) return
         error = false
         checking = true
         scope.launch {
-            val name = withContext(Dispatchers.IO) {
+            val (name, hello) = withContext(Dispatchers.IO) {
                 val c = PanelClient(url)
                 try {
-                    if (c.health()) c.deviceName() ?: fallbackName else null
+                    val h = c.hello()
+                    when {
+                        h != null -> h.name to h
+                        c.health() -> (c.deviceName() ?: fallbackName) to null
+                        else -> null to null
+                    }
                 } finally {
                     c.close()
                 }
             }
             checking = false
             if (name != null) {
-                store.rememberDevice(name, url)
-                onConnected(url)
+                onConnected(store.rememberDevice(name, url, hello))
             } else {
                 error = true
             }
@@ -145,13 +149,23 @@ fun ConnectScreen(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(
                                     enabled = !checking,
-                                    onClick = { attempt(d.url, d.name) },
+                                    onClick = {
+                                        if (checking) return@TextButton
+                                        error = false
+                                        checking = true
+                                        scope.launch {
+                                            val found = d.find()
+                                            if (found != null) store.learn(d.url, found)
+                                            checking = false
+                                            if (found != null) onConnected(d.url) else error = true
+                                        }
+                                    },
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(d.name, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            text = d.url.removePrefix("http://"),
+                                            text = d.address.removePrefix("http://"),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(start = 8.dp),

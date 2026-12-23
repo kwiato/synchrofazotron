@@ -312,7 +312,15 @@
     <string name="place_offline">Nie odpowiada</string>
     <string name="place_add">Dodaj urządzenie</string>
     <string name="place_selected">Wybrane</string>
-    <string name="place_no_jellyfin">To urządzenie nie ma wtyczki Jellyfin.</string>
+    <string name="place_comes">Muzyka przejdzie tu z „%1$s”.</string>
+    <string name="place_stays">To, co gra na „%1$s”, zostanie tam.</string>
+    <string name="place_take">Przenieś muzykę tutaj</string>
+    <string name="place_take_note">Na „%1$s” się zatrzyma.</string>
+    <string name="place_not_taken">Tego telefon nie może przejąć. Muzyka gra dalej na urządzeniu.</string>
+    <string name="place_no_reach">To urządzenie nie widzi Twojego serwera Jellyfin. Możesz zagrać z telefonu przez Bluetooth.</string>
+    <string name="place_update">Zaktualizuj urządzenie, żeby przenosić na nie muzykę z Jellyfina.</string>
+    <string name="jf_own">Moja biblioteka</string>
+    <string name="jf_home">Biblioteka domowa</string>
     <string name="progress_label">Postęp utworu</string>
     <string name="now_close">Zwiń</string>
     <string name="now_plays_on">Gra na</string>
@@ -324,8 +332,8 @@
     <string name="tidal_phone_sub">Na urządzeniu w domu zagra tutaj.</string>
     <string name="tidal_phone_open">Otwórz TIDAL</string>
     <string name="jf_head">Jellyfin</string>
-    <string name="jf_phone_head">Jellyfin na telefonie</string>
-    <string name="jf_phone_note">Telefon łączy się z serwerem sam, bez urządzenia w domu. Zapisuje się tylko token dostępu, nie hasło.</string>
+    <string name="jf_phone_head">Mój Jellyfin</string>
+    <string name="jf_phone_note">Twoje konto gra na telefonie i na każdym Synchrofazotronie, bez logowania na nim. Zapisuje się tylko token dostępu, nie hasło.</string>
     <string name="jf_server">Adres serwera</string>
     <string name="jf_server_hint">Poza domem telefon musi go widzieć, np. przez Tailscale.</string>
     <string name="jf_user">Użytkownik</string>

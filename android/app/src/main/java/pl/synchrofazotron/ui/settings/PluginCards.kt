@@ -171,6 +171,12 @@ private fun JellyfinCard(session: PanelSession, plugin: PluginInfo, libraries: L
                 }
             }
             CardHint(link.t("quality_hint"))
+            // a plugin before 0.2 has no such switch
+            st.flag("shared")?.let { shared ->
+                SwitchRow(link.t("shared"), link.t("shared_hint"), checked = shared, enabled = !busy) { on ->
+                    run { link.post("/config", buildJsonObject { put("shared", on) }); libraries.forgetJellyfin() }
+                }
+            }
             OutlinedButton(enabled = !busy, onClick = { logout = true }, modifier = Modifier.padding(top = 8.dp)) {
                 Text(link.t("logout"))
             }

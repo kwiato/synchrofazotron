@@ -20,7 +20,7 @@
   {
     "id": "jellyfin",
     "name": "Jellyfin",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": {
       "en": "Music from your Jellyfin server: browse artists, albums and playlists, search, and play through this device (LMS). Original FLAC or MP3 320.",
       "pl": "Muzyka z Twojego serwera Jellyfin: wykonawcy, albumy, playlisty i wyszukiwarka, odtwarzane przez to urządzenie (LMS). Oryginalny FLAC albo MP3 320."

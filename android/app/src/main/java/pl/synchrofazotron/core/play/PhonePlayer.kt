@@ -29,18 +29,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import pl.synchrofazotron.R
 import pl.synchrofazotron.core.Notice
 import pl.synchrofazotron.core.Tone
 import pl.synchrofazotron.core.jellyfin.Jellyfin
 import pl.synchrofazotron.core.jellyfin.JellyfinTrack
+import pl.synchrofazotron.core.net.PanelClient
+import pl.synchrofazotron.core.net.QueueInfo
 import pl.synchrofazotron.core.net.TuneIn
+import pl.synchrofazotron.core.prefs.phoneId
 
 /** What was asked for, so that it can be started again somewhere else. */
 sealed interface Origin {
     data class Station(val url: String, val title: String) : Origin
-    data class Music(val node: String) : Origin
+    class Music(val tracks: List<JellyfinTrack>) : Origin
 }
 
 /**
@@ -65,6 +71,7 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
 
         private const val JELLYFIN_SCHEME = "jellyfin"
         private const val RECONNECTS = 5
+        private const val TAKE_OVER_LIMIT = 15_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -79,8 +86,7 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
 
     var origin: Origin? = null
         private set
-    /** The id of the Jellyfin track playing now, to go on from it elsewhere. */
-    val trackId: String get() = player.currentMediaItem?.mediaId.orEmpty()
+    val index: Int get() = player.currentMediaItemIndex
     val positionSeconds: Double get() = player.currentPosition / 1000.0
 
     private var starting: Job? = null
@@ -126,17 +132,20 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
             show(Notice(res = R.string.phone_only_home, tone = Tone.Warn))
             return
         }
-        begin {
-            val found = TuneIn.streams(url)
-            if (found.isEmpty()) {
-                show(Notice(res = R.string.radio_unreachable, tone = Tone.Danger))
-                return@begin
-            }
-            origin = Origin.Station(url, title)
-            streams = found
-            reconnects = 0
-            playStream(title, icon)
+        begin { station(url, title, icon) }
+    }
+
+    private suspend fun station(url: String, title: String, icon: String): Boolean {
+        val found = TuneIn.streams(url)
+        if (found.isEmpty()) {
+            show(Notice(res = R.string.radio_unreachable, tone = Tone.Danger))
+            return false
         }
+        origin = Origin.Station(url, title)
+        streams = found
+        reconnects = 0
+        playStream(title, icon)
+        return true
     }
 
     private fun playStream(title: String, icon: String) {
@@ -163,9 +172,59 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
             show(Notice(res = if (tracks == null) R.string.jf_unreachable else R.string.play_failed, tone = Tone.Danger))
             return@begin
         }
-        origin = Origin.Music(node)
+        music(tracks, tracks.indexOfFirst { it.id == from }.coerceAtLeast(0))
+    }
+
+    private fun music(tracks: List<JellyfinTrack>, index: Int, position: Double = 0.0) {
+        origin = Origin.Music(tracks)
         streams = emptyList()
-        start(tracks.map(::item), tracks.indexOfFirst { it.id == from }.coerceAtLeast(0))
+        start(tracks.map(::item), index, position)
+    }
+
+    // --- taking over from a device ------------------------------------------------
+
+    /** Can this phone go on with what a device plays? Jellyfin: only with an
+     *  account of its own on the same server. */
+    suspend fun canTake(q: QueueInfo): Boolean {
+        val now = q.current ?: return false
+        return when (now.source) {
+            "radio" -> now.link.startsWith("http")
+            "jellyfin" -> q.server.isNotEmpty() && jellyfin.account.value != null && q.server == jellyfin.serverId()
+            else -> false
+        }
+    }
+
+    /**
+     * Goes on here with what the device at [address] plays, from the same moment.
+     * The device pauses only once this phone really plays. [onlyOwn]: leave music
+     * alone that somebody else started, without a word.
+     */
+    fun takeOver(address: String, onlyOwn: Boolean) = begin {
+        val panel = PanelClient(address)
+        try {
+            val q = withContext(Dispatchers.IO) { runCatching { panel.queue() }.getOrNull() }
+            val now = q?.current
+            if (now == null || !q.playing || (onlyOwn && q.owner != phoneId(app))) return@begin
+            val started = when {
+                !canTake(q) -> false
+                now.source == "radio" -> station(now.link, now.title, "")
+                else -> {
+                    val tracks = jellyfin.byIds(q.items.map { it.id }).orEmpty()
+                    val index = tracks.indexOfFirst { it.id == now.id }
+                    if (index >= 0) music(tracks, index, q.position)
+                    index >= 0
+                }
+            }
+            if (!started) {
+                show(Notice(res = R.string.place_not_taken, tone = Tone.Warn))
+                return@begin
+            }
+            if (withTimeoutOrNull(TAKE_OVER_LIMIT) { track.first { it?.moving == true } } != null) {
+                withContext(Dispatchers.IO) { runCatching { panel.control("lms", "pause") } }
+            }
+        } finally {
+            panel.close()
+        }
     }
 
     private fun item(t: JellyfinTrack) = MediaItem.Builder()
@@ -191,11 +250,12 @@ class PhonePlayer private constructor(private val app: Context) : Deck {
         }
     }
 
-    private fun start(items: List<MediaItem>, index: Int) {
-        player.setMediaItems(items, index, C.TIME_UNSET)
+    private fun start(items: List<MediaItem>, index: Int, position: Double = 0.0) {
+        player.setMediaItems(items, index, if (position > 0) (position * 1000).toLong() else C.TIME_UNSET)
         player.prepare()
         player.play()
         startService()
+        publish()                                       // not the previous track any more
     }
 
     /** The notification and the background: only possible from the open app. */

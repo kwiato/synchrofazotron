@@ -267,7 +267,7 @@ private fun Cover(item: LmsItem) {
         )
         if (item.icon.isNotEmpty()) {
             AsyncImage(
-                model = item.icon,
+                model = if (item.icon.startsWith("/")) LocalDeviceUrl.current + item.icon else item.icon,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
