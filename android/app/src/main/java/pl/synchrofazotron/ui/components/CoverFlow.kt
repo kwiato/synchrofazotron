@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -95,7 +94,7 @@ private const val STEP = 0.12f          // between the ones further out
 private const val ANGLE = 64f
 private const val EYE = 2.6f            // how far away one stands, in covers
 private const val FINGER = 0.5f         // a finger's way for one cover, in covers
-private const val SHADE = 0.34f         // how dark the neighbour of the middle one is
+private const val VEIL = 0.34f          // how much of the neighbour of the middle one is gone
 private const val DEEPER = 0.08f        // and each one further out
 private const val RETURN_AFTER = 6_000L
 private const val START_LIMIT = 10_000L
@@ -328,34 +327,24 @@ private fun request(context: android.content.Context, art: String, side: Int) =
     ImageRequest.Builder(context).data(art).size(side).build()
 
 /**
- * One cover and its reflection, going into the shadow with its distance from the
- * middle ([away], in covers). Drawn once, the shadow too: a movement changes only
+ * One cover and its reflection, fading into the page with its distance from the
+ * middle ([away], in covers): into the dark, or into the light. Drawn once, the veil too: a movement changes only
  * how their layers are put on the screen.
  */
 @Composable
 private fun Cover(entry: DeckQueue.Entry?, side: Int, away: () -> Float) {
     if (entry == null) { Spacer(Modifier); return }
+    val page = MaterialTheme.colorScheme.background
     Box {
         Picture(entry, side)
         Spacer(
             Modifier.fillMaxSize()
                 .graphicsLayer {
                     val d = away()
-                    alpha = SHADE * d.coerceAtMost(1f) + DEEPER * (d - 1f).coerceIn(0f, AROUND - 1f)
+                    alpha = VEIL * d.coerceAtMost(1f) + DEEPER * (d - 1f).coerceIn(0f, AROUND - 1f)
                     compositingStrategy = CompositingStrategy.ModulateAlpha     // no buffer of its own
                 }
-                .drawBehind {
-                    val w = size.width
-                    val top = w + 2.dp.toPx()
-                    drawRect(Color.Black, size = Size(w, w))
-                    // the reflection as much as it shows
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.38f), 1f to Color.Transparent, startY = top, endY = size.height,
-                        ),
-                        topLeft = Offset(0f, top), size = Size(w, size.height - top),
-                    )
-                },
+                .drawBehind { drawRect(page) },
         )
     }
 }

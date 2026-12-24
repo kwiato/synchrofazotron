@@ -1,12 +1,22 @@
 package pl.synchrofazotron.ui.theme
 
+import android.content.res.Configuration
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 
 // Monochrome palette — the current Synchrofazotron look (black/white), matching
 // the web panel's `system` default (mono-light / mono-dark). The legacy "neon"
@@ -121,9 +131,37 @@ fun SynchrofazotronTheme(
         "neon" -> NeonScheme
         else -> if (isSystemInDarkTheme()) MonoDark else MonoLight
     }
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography(),
-        content = content,
-    )
+    val dark = scheme.background.luminance() < 0.5f
+    SystemBars(dark)
+    // sheets are windows of their own and ask isSystemInDarkTheme() about the bars
+    val config = LocalConfiguration.current
+    val themed = remember(config, dark) {
+        Configuration(config).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+    }
+    CompositionLocalProvider(LocalConfiguration provides themed) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = Typography(),
+            content = content,
+        )
+    }
+}
+
+/** The clock and the notification icons go by the app's theme, not the system's:
+ *  the two may differ, and white on white shows nothing. */
+@Composable
+private fun SystemBars(dark: Boolean) {
+    val activity = LocalContext.current as? ComponentActivity ?: return
+    DisposableEffect(activity, dark) {
+        val clear = android.graphics.Color.TRANSPARENT
+        activity.enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(clear, clear) { dark },
+            // three buttons get a veil under them; the values are the library's own
+            navigationBarStyle = SystemBarStyle.auto(0xE6FFFFFF.toInt(), 0x801B1B1B.toInt()) { dark },
+        )
+        onDispose { }
+    }
 }
