@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import pl.synchrofazotron.MainActivity
 import pl.synchrofazotron.R
@@ -170,24 +171,23 @@ fun App(saved: DeviceStore.Saved) {
     val known = store.knownDevices.collectAsStateWithLifecycle(initialValue = saved.known)
     var choosing by remember { mutableStateOf(false) }      // "where should it play?"
     var connecting by remember { mutableStateOf(false) }    // looking for a new device
-    // music was playing here when a device was picked: it goes along
+    // the music playing here was sent to the device just picked
     var handover by remember { mutableStateOf(false) }
 
     // [url] is the device's key; where it answers now may be another address
     fun addressOf(url: String) = known.value.firstOrNull { it.url == url }?.address ?: url
-    fun playOn(url: String) {
+    // Both ways: what plays, plays on, whoever started it: somebody may be
+    // listening. It comes along only when asked for ([take]).
+    fun playOn(url: String, take: Boolean = false) {
         // the notification still controls the previous device
         if (url != baseUrl) RemoteMediaService.stop(context)
         val phone = PhonePlayer.existing
-        if (onPhone && phone != null) {
-            if (phone.track.value?.playing == true) handover = true else phone.stop()
-        }
+        val playing = phone?.track?.value?.playing == true
+        if (playing) handover = take else if (onPhone) phone?.stop()
         scope.launch { store.setBaseUrl(url) }
         choosing = false
         connecting = false
     }
-    // The device plays on, whoever started the music there: somebody may be
-    // listening. It comes along only when asked for ([take]).
     fun playHere(take: Boolean = false) {
         RemoteMediaService.stop(context)
         val from = baseUrl
@@ -224,7 +224,6 @@ fun App(saved: DeviceStore.Saved) {
         PlaceSheet(
             known = known,
             current = url.takeIf { !onPhone },
-            moving = onPhone && PhonePlayer.existing?.track?.value?.playing == true,
             onPhone = ::playHere,
             onTidal = { track, from ->
                 choosing = false
@@ -234,7 +233,7 @@ fun App(saved: DeviceStore.Saved) {
                     try { runCatching { c.control("lms", "pause") } } finally { c.close() }
                 }
             },
-            onDevice = { playOn(it.url) },
+            onDevice = { d, take -> playOn(d.url, take) },
             onAdd = { choosing = false; connecting = true },
             onDismiss = { choosing = false },
         )
@@ -561,7 +560,7 @@ private fun Handover(session: PanelSession, onDone: () -> Unit) {
             }
         }
         if (started.await()) {
-            phone.stop()
+            withContext(Dispatchers.Main.immediate) { phone.stop() }     // the player knows only this thread
             session.postNotice(R.string.place_moved, Tone.Good, status.deviceName)
         }
         onDone()

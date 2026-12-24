@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- a note going into a place: the music moves here -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp" android:height="24dp"
+    android:viewportWidth="36" android:viewportHeight="24">
+    <path android:fillColor="#FF000000"
+        android:pathData="M7,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3H7z"/>
+    <path android:fillColor="#FF000000"
+        android:pathData="M15,11h9.17l-2.58,-2.59L23,7l5,5 -5,5 -1.41,-1.41L24.17,13H15z"/>
+    <path android:fillColor="#FF000000"
+        android:pathData="M22,3h11c1.1,0 2,0.9 2,2v14c0,1.1 -0.9,2 -2,2H22v-2h11V5H22z"/>
+</vector>
